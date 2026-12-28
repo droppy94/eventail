@@ -1,0 +1,47 @@
+# Eventail
+
+Eventail dessine un arbre d'ascendance en éventail à partir d'un fichier GEDCOM et l'enregistre en PDF vectoriel. On choisit la personne de départ, la forme (demi-cercle ou cercle complet) et le nombre de générations, et on obtient une seule page que l'on peut agrandir à volonté dans n'importe quel lecteur PDF : les cases de la vingtième génération se lisent aussi nettement que celles de la première, il suffit de zoomer.
+
+J'ai écrit ce programme pour remplacer la fonction éventail de GenoPresse 2, qui n'est plus vendu ni maintenu. Il ne reprend rien de ce logiciel, ni code ni fichiers, seulement l'idée.
+
+Téléchargement de la dernière version pour Windows : https://github.com/droppy94/eventail/releases/latest
+
+## Ce qui le distingue
+
+Un éventail classique donne à chaque ancêtre un secteur d'angle fixe. À la vingtième génération cela fait 524 288 cases sur la couronne extérieure, ce qui est impossible à imprimer et illisible à l'écran. Eventail ne réserve de place qu'aux ancêtres réellement présents dans le fichier, et donne à chaque branche un angle proportionnel à ce qu'elle contient. Une lignée bien documentée s'élargit, une lignée qui s'arrête tôt reste étroite, et aucune case ne descend sous une taille de texte minimale (1 point par défaut). Le père est à gauche, la mère à droite.
+
+Le texte s'adapte à la case : nom et dates complètes quand il y a de la place, puis nom et années, puis prénom usuel et années, puis nom seul dans les cases les plus étroites.
+
+## Tailles d'arbre conseillées
+
+Le programme accepte n'importe quel nombre de générations, mais la page grandit avec le nombre d'ancêtres connus. Quelques repères mesurés sur une base de 52 000 individus :
+
+| Usage | Générations | Page obtenue | Remarque |
+|---|---|---|---|
+| Impression A3 ou A2 | 6 à 8 | 20 à 60 cm | tout se lit à l'oeil nu |
+| Impression A1 ou A0 (traceur) | 9 à 12 | 60 cm à 1,2 m | couronnes extérieures à lire de près |
+| Consultation à l'écran | 13 à 20 et plus | 1 à 3 m (page virtuelle) | lecture au zoom, 800 % pour les dernières couronnes |
+
+Pour la même base, 20 générations d'une personne née en 1971 (6 587 positions, 5 660 ancêtres distincts) tiennent sur 187 x 97 cm, et 20 générations d'une personne née en 1976 (2 497 positions) sur 96 x 52 cm. Le cercle complet sur 12 générations fait entre 35 et 65 cm de côté. Si l'on veut imprimer des générations profondes, on augmente la taille de texte minimale (option police-min, par exemple 2,5 points) et la page s'agrandit d'autant.
+
+Au delà de 25 générations on entre dans les lignages médiévaux où les implexes sont nombreux : le programme les dessine tous, chaque position Sosa étant une case, ce qui gonfle la page sans ajouter d'ancêtres distincts.
+
+## Plateformes
+
+Eventail.exe fonctionne sous Windows 10 et 11, 64 bits, sans installation et sans Python. Windows signale au premier lancement que l'éditeur est inconnu, l'exécutable n'étant pas signé : Informations complémentaires, puis Exécuter quand même. L'empreinte SHA-256 est fournie avec chaque version.
+
+Le programme lui-même est un script Python (eventail.py pour le moteur, eventail_gui.py pour la fenêtre). Il tourne aussi sous Linux et macOS avec Python 3.9 ou plus récent et la bibliothèque reportlab ; la fenêtre demande en plus Tkinter, fourni avec Python sur la plupart des systèmes. En ligne de commande :
+
+    python eventail.py base.ged --liste "dupont"
+    python eventail.py base.ged --sosa1 @I8770@ -g 20 -o arbre.pdf
+    python eventail.py base.ged --sosa1 @I8770@ -g 12 --ouverture 360 -o cercle.pdf
+
+L'exécutable Windows accepte les mêmes arguments.
+
+Fichiers GEDCOM acceptés : UTF-8, ANSI et ANSEL, tels que les produisent GeneWeb et Geneanet, Heredis, Généatique, Gramps et la plupart des logiciels de généalogie. Les dates partielles, approximatives et républicaines sont prises en charge.
+
+## Licence
+
+Licence MIT. Le programme est libre : chacun peut l'utiliser, le copier, le modifier et le redistribuer, y compris dans un cadre commercial, à la seule condition de conserver la mention de l'auteur. Il est fourni sans garantie.
+
+T.OLIVIER droppy94, 2026
