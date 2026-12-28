@@ -4,7 +4,7 @@ Eventail dessine un arbre d'ascendance en éventail à partir d'un fichier GEDCO
 
 J'ai écrit ce programme pour remplacer la fonction éventail de GenoPresse 2, qui n'est plus vendu ni maintenu. Il ne reprend rien de ce logiciel, ni code ni fichiers, seulement l'idée.
 
-Téléchargement de la dernière version pour Windows : https://github.com/droppy94/eventail/releases/latest
+Téléchargement pour Windows (lien direct, 23 Mo) : https://github.com/droppy94/eventail/raw/main/dist/Eventail.exe
 
 ## Ce qui le distingue
 
@@ -28,7 +28,7 @@ Au delà de 25 générations on entre dans les lignages médiévaux où les impl
 
 ## Plateformes
 
-Eventail.exe fonctionne sous Windows 10 et 11, 64 bits, sans installation et sans Python. Windows signale au premier lancement que l'éditeur est inconnu, l'exécutable n'étant pas signé : Informations complémentaires, puis Exécuter quand même. L'empreinte SHA-256 est fournie avec chaque version.
+Eventail.exe fonctionne sous Windows 10 et 11, 64 bits, sans installation et sans Python. Windows signale au premier lancement que l'éditeur est inconnu, l'exécutable n'étant pas signé : Informations complémentaires, puis Exécuter quand même. L'empreinte SHA-256 est dans dist/Eventail.exe.sha256.
 
 Le programme lui-même est un script Python (eventail.py pour le moteur, eventail_gui.py pour la fenêtre). Il tourne aussi sous Linux et macOS avec Python 3.9 ou plus récent et la bibliothèque reportlab ; la fenêtre demande en plus Tkinter, fourni avec Python sur la plupart des systèmes. En ligne de commande :
 
