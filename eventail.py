@@ -34,7 +34,7 @@ except ImportError:
     sys.exit("Le module reportlab est requis :  pip install reportlab")
 
 MM = 72.0 / 25.4          # points par millimètre
-VERSION = "0.5"
+VERSION = "0.6"
 
 # ----------------------------------------------------------------------------------------
 # 1. Décodage ANSEL (jeu de caractères des anciens GEDCOM : Heredis, PAF, etc.)
@@ -611,6 +611,33 @@ class Rendu:
             c.drawCentredString(cx, y, l)
             y -= fs * 1.25
 
+    def texte_courbe(self, texte, fs, r, am, cx, cy, retourne=False):
+        """Écrit un texte lettre par lettre le long de l'arc de rayon r, centré sur l'angle am.
+        Sens de lecture : horaire (haut des lettres vers l'extérieur) ; si retourne, anti-horaire
+        avec le haut des lettres vers le centre, pour rester lisible dans la moitié basse."""
+        c = self.c
+        if r <= 0:
+            return
+        largeur_tot = self.largeur(texte) * fs
+        acc = 0.0
+        for ch in texte:
+            lc = self.largeur(ch) * fs
+            d = acc + lc / 2 - largeur_tot / 2          # abscisse curviligne du centre de la lettre
+            if not retourne:
+                a = am - d / r
+                rot = math.degrees(a) - 90.0
+            else:
+                a = am + d / r
+                rot = math.degrees(a) + 90.0
+            x = cx + r * math.cos(a)
+            y = cy + r * math.sin(a)
+            c.saveState()
+            c.translate(x, y)
+            c.rotate(rot)
+            c.drawCentredString(0, -0.35 * fs, ch)
+            c.restoreState()
+            acc += lc
+
     def texte_case(self, k, ri, re_, cx, cy):
         c = self.c
         da = k.a1 - k.a0
@@ -619,48 +646,62 @@ class Rendu:
         rm = 0.5 * (ri + re_)
         arc_int = da * ri
         marge = 0.88
-        tangentiel = arc_int >= 1.1 * w
+        # Deux dispositions possibles : tangentielle (lignes empilées le long du rayon, texte le long
+        # de l'arc si la case est large) ou radiale (lignes empilées en travers de l'arc). On essaie
+        # les deux pour chaque variante de texte et on garde la plus lisible.
         meilleur = None
         for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe):
             n = len(lignes)
-            if tangentiel:
-                fs = (w * marge) / (n * 1.22)
-                for i, l in enumerate(lignes):
-                    r_l = re_ - w * (0.5 + i) / n
-                    corde = 2 * r_l * math.sin(min(da, math.pi) / 2) * marge
-                    fs = min(fs, corde / max(self.largeur(l), 1e-6))
-            else:
-                fs = (da * rm * marge) / (n * 1.22)
-                for l in lignes:
-                    fs = min(fs, (w * marge) / max(self.largeur(l), 1e-6))
-            fs = min(fs, self.fs_max)
-            # au-delà de 9 pt, on préfère l'information à la taille
-            score = min(fs, 9.0) * poids
-            if meilleur is None or score > meilleur[0]:
-                meilleur = (score, fs, lignes)
-        _, fs, lignes = meilleur
+            for mode in ("tangentiel", "radial"):
+                if mode == "tangentiel":
+                    if arc_int < 0.8 * w:
+                        continue
+                    courbe = da > math.radians(18)
+                    fs = (w * marge) / (n * 1.22)
+                    if courbe:
+                        r_min = rm - 0.5 * w * marge + 0.5 * fs * 1.22 if n > 1 else rm
+                        r_min = max(r_min, ri + 0.1 * w)
+                        dispo = da * r_min * marge
+                    else:
+                        dispo = 2 * rm * math.tan(min(da, math.radians(160)) / 2) * marge
+                    for l in lignes:
+                        fs = min(fs, dispo / max(self.largeur(l), 1e-6))
+                else:
+                    fs = (da * rm * marge) / (n * 1.22)
+                    for l in lignes:
+                        fs = min(fs, (w * marge) / max(self.largeur(l), 1e-6))
+                fs = min(fs, self.fs_max)
+                # au-delà de 9 pt, on préfère l'information à la taille ; à lisibilité voisine,
+                # le texte le long de l'arc est préféré (lecture plus naturelle dans une case large)
+                score = min(fs, 9.0) * poids * (1.15 if mode == "tangentiel" else 1.0)
+                if meilleur is None or score > meilleur[0]:
+                    meilleur = (score, fs, lignes, mode)
+        _, fs, lignes, mode = meilleur
         if fs <= 0:
             return
+        tangentiel = mode == "tangentiel"
+        courbe = tangentiel and da > math.radians(18)
         n = len(lignes)
         c.setFillColor(Color(0, 0, 0))
         c.setFont(self.police, fs)
         if tangentiel:
             # lignes empilées radialement, groupées au milieu de la couronne
-            rot = math.degrees(am) - 90.0
-            retourne = math.cos(am - math.pi / 2) < -1e-9   # texte qui serait à l'envers
-            if retourne:
-                rot += 180.0
+            retourne = math.sin(am) < -1e-9      # moitié basse : le haut des lettres pointe vers le centre
             inter = fs * 1.22
             for i, l in enumerate(lignes):
                 dec = ((n - 1) / 2.0 - i) * inter
                 r_l = rm + (dec if not retourne else -dec)
-                x = cx + r_l * math.cos(am)
-                y = cy + r_l * math.sin(am)
-                c.saveState()
-                c.translate(x, y)
-                c.rotate(rot)
-                c.drawCentredString(0, -0.35 * fs, l)
-                c.restoreState()
+                if courbe:
+                    self.texte_courbe(l, fs, r_l, am, cx, cy, retourne)
+                else:
+                    rot = math.degrees(am) - 90.0 + (180.0 if retourne else 0.0)
+                    x = cx + r_l * math.cos(am)
+                    y = cy + r_l * math.sin(am)
+                    c.saveState()
+                    c.translate(x, y)
+                    c.rotate(rot)
+                    c.drawCentredString(0, -0.35 * fs, l)
+                    c.restoreState()
         else:
             # lignes empilées en travers de l'arc, texte calé sur le bord par lequel on lit
             rot = math.degrees(am)
