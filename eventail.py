@@ -34,7 +34,7 @@ except ImportError:
     sys.exit("Le module reportlab est requis :  pip install reportlab")
 
 MM = 72.0 / 25.4          # points par millimètre
-VERSION = "0.4"
+VERSION = "0.5"
 
 # ----------------------------------------------------------------------------------------
 # 1. Décodage ANSEL (jeu de caractères des anciens GEDCOM : Heredis, PAF, etc.)
@@ -157,7 +157,7 @@ def analyser_gedcom(texte: str):
 
 
 class Individu:
-    __slots__ = ("id", "prenoms", "nom", "sexe", "naissance", "deces", "famc", "pere", "mere")
+    __slots__ = ("id", "prenoms", "nom", "sexe", "naissance", "deces", "famc", "pere", "mere", "mariage_parents")
 
     def __init__(self, id_):
         self.id = id_
@@ -167,6 +167,7 @@ class Individu:
         self.naissance = None   # (texte complet, année ou None, est_approx)
         self.deces = None
         self.famc = None
+        self.mariage_parents = None   # date du mariage des parents (famille FAMC)
         self.pere = None
         self.mere = None
 
@@ -305,12 +306,21 @@ def charger_base(chemin):
             ind.famc = fc.valeur if fc else None
             individus[ind.id] = ind
         elif n.tag == "FAM" and n.xref:
-            familles[n.xref] = (n.val("HUSB") or None, n.val("WIFE") or None)
+            mar = None
+            for t in ("MARR", "MARC", "MARB"):
+                ev = n.premier(t)
+                if ev is not None and ev.val("DATE"):
+                    mar = formater_date(ev.val("DATE"))
+                    if t != "MARR" and mar:
+                        mar = ("c. " + mar[0], mar[1], True)   # contrat ou bans
+                    break
+            familles[n.xref] = (n.val("HUSB") or None, n.val("WIFE") or None, mar)
     for ind in individus.values():
         if ind.famc and ind.famc in familles:
-            p, m = familles[ind.famc]
+            p, m, mar = familles[ind.famc]
             ind.pere = individus.get(p) if p else None
             ind.mere = individus.get(m) if m else None
+            ind.mariage_parents = mar
     return individus
 
 
@@ -508,7 +518,10 @@ class Rendu:
 
     # ---- textes candidats pour une case -------------------------------------------------
     @staticmethod
-    def candidats(ind):
+    def candidats(ind, mariage=None, implexe=0):
+        """Variantes de texte, de la plus complète à la plus courte.
+        mariage : date (texte) du mariage de cet ancêtre avec son conjoint Sosa, affichée dans la case du père.
+        implexe : nombre d'occurrences de l'individu dans l'arbre (0 ou 1 = pas d'implexe)."""
         nom = (ind.nom or "?").upper()
         prenoms = ind.prenoms or ""
         premier = prenoms.split()[0] if prenoms.split() else ""
@@ -525,14 +538,21 @@ class Rendu:
         annees = ""
         if an_n or an_d:
             annees = f"{an_n} - {an_d}".strip(" -") if (an_n and an_d) else (an_n + " -" if an_n else "- " + an_d)
+        suffixe = f" ×{implexe}" if implexe and implexe > 1 else ""
+        complet += suffixe
+        court += suffixe
         cands = []
         l3 = [complet]
         if nais:
             l3.append("° " + nais)
+        if mariage:
+            l3.append("x " + mariage)
         if dec:
             l3.append("† " + dec)
         if len(l3) > 1:
             cands.append((1.0, l3))
+            if mariage and len(l3) > 2:
+                cands.append((0.95, [l for l in l3 if not l.startswith("x ")]))
         if annees:
             cands.append((0.92, [complet, annees]))
             cands.append((0.88, [court, annees]))
@@ -540,13 +560,14 @@ class Rendu:
         cands.append((0.50, [complet]))
         if court != complet:
             cands.append((0.46, [court]))
-        cands.append((0.25, [nom]))
+        cands.append((0.25, [nom + suffixe]))
         return cands
 
     # ---- dessin d'une case ----------------------------------------------------------------
-    def case(self, k, geo, cx, cy, couleur, lw):
+    def case(self, k, geo, cx, cy, couleur, lw, mariage=None, implexe=0):
         c = self.c
         e = self.echelle
+        self._mariage, self._implexe = mariage, implexe
         if k.gen == 0:
             r = geo.r_ext(0) * e
             c.setFillColor(couleur)
@@ -574,7 +595,7 @@ class Rendu:
 
     def texte_racine(self, k, r, cx, cy):
         c = self.c
-        for poids, lignes in self.candidats(k.ind):
+        for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe):
             n = len(lignes)
             largeur_dispo = 1.6 * r
             fs = min(self.fs_max, (r * 0.9) / (n * 1.25))
@@ -600,7 +621,7 @@ class Rendu:
         marge = 0.88
         tangentiel = arc_int >= 1.1 * w
         meilleur = None
-        for poids, lignes in self.candidats(k.ind):
+        for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe):
             n = len(lignes)
             if tangentiel:
                 fs = (w * marge) / (n * 1.22)
@@ -712,6 +733,8 @@ def main(argv=None, individus=None):
     ap.add_argument("--couronne", type=float, default=7.0, help="largeur radiale d'une couronne, en multiples de l'arc minimal (défaut 7)")
     ap.add_argument("--police", help="fichier .ttf à utiliser (défaut : DejaVu/Arial si trouvées)")
     ap.add_argument("--titre", help="titre imprimé sous l'arbre")
+    ap.add_argument("--mariages", action="store_true", help="afficher la date de mariage du couple dans la case du père (x date)")
+    ap.add_argument("--implexes", action="store_true", help="colorer les ancêtres présents plusieurs fois dans l'arbre et indiquer ×n")
     args = ap.parse_args(argv)
     if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
         try:
@@ -803,6 +826,8 @@ def main(argv=None, individus=None):
         user_unit = max(largeur_pt, hauteur_pt) / 14400.0
         print(f"Page supérieure à 5,08 m : UserUnit = {user_unit:.3f} sera inscrit (pypdf requis).")
 
+    index_sosa = {k.sosa: k.ind for k in cases}
+
     # --- dessin
     sortie = args.sortie or (os.path.splitext(os.path.basename(args.gedcom))[0] + "_eventail.pdf")
     police = trouver_police(args.police)
@@ -819,8 +844,24 @@ def main(argv=None, individus=None):
     couleurs = {g: palette(g, max_gen) for g in range(max_gen + 1)}
     # du centre vers l'extérieur, pour que les grandes cases ne recouvrent rien
     cases.sort(key=lambda k: k.gen)
+    occurrences = defaultdict(int)
+    for k in cases:
+        occurrences[k.ind.id] += 1
+    nb_implexes = sum(1 for v in occurrences.values() if v > 1)
+    couleur_implexe = Color(1.0, 0.86, 0.62)   # orangé clair
     for i, k in enumerate(cases):
-        rendu.case(k, geo, cx, cy, couleurs[k.gen], lw)
+        mariage = None
+        if args.mariages and k.sosa % 2 == 0 and k.gen > 0:
+            # la case du père porte la date de son mariage avec la mère (Sosa + 1) : c'est la
+            # date de mariage des parents de l'enfant (Sosa / 2)
+            enfant = k.sosa // 2
+            # l'individu enfant est retrouvé par son numéro Sosa
+            e_ind = index_sosa.get(enfant)
+            if e_ind is not None and e_ind.mariage_parents:
+                mariage = e_ind.mariage_parents[0]
+        implexe = occurrences[k.ind.id] if args.implexes else 0
+        couleur = couleur_implexe if (args.implexes and implexe > 1) else couleurs[k.gen]
+        rendu.case(k, geo, cx, cy, couleur, lw, mariage=mariage, implexe=implexe)
         if i and i % 20000 == 0:
             print(f"  ... {i} cases dessinées")
 
@@ -849,8 +890,10 @@ def main(argv=None, individus=None):
     c.drawString(marge_pt, marge_pt + titre_pt * 0.55, titre)
     c.setFont(police, fs_t * 0.45)
     nb_ind = len({k.ind.id for k in cases})
-    info = (f"{max_gen} générations, {len(cases)} positions Sosa occupées, {nb_ind} ancêtres distincts. "
-            f"Éventail à secteurs proportionnels : l'angle de chaque branche est proportionnel à sa taille. "
+    info = (f"{max_gen} générations, {len(cases)} positions Sosa occupées, {nb_ind} ancêtres distincts"
+            + (f", {nb_implexes} implexes (cases orangées, ×n = nombre de positions occupées)" if args.implexes else "") + ". "
+            + ("Dates de mariage (x) dans la case du père. " if args.mariages else "")
+            + f"Éventail à secteurs proportionnels : l'angle de chaque branche est proportionnel à sa taille. "
             f"Père à gauche, mère à droite. Généré le {datetime.date.today():%d/%m/%Y} par eventail.py {VERSION}.")
     c.drawString(marge_pt, marge_pt + titre_pt * 0.25, info)
     c.showPage()

@@ -99,6 +99,12 @@ class Application(tk.Tk):
         ttk.Label(l2, text="   Page maximale (mm) :").pack(side="left")
         self.var_pmax = tk.StringVar(value="5000")
         ttk.Entry(l2, textvariable=self.var_pmax, width=7).pack(side="left", padx=6)
+        l2b = ttk.Frame(bloc3)
+        l2b.pack(fill="x", padx=6, pady=4)
+        self.var_mariages = tk.BooleanVar(value=True)
+        ttk.Checkbutton(l2b, text="Dates de mariage (x) dans la case du père", variable=self.var_mariages).pack(side="left")
+        self.var_implexes = tk.BooleanVar(value=True)
+        ttk.Checkbutton(l2b, text="Repérer les implexes (cases orangées, ×n)", variable=self.var_implexes).pack(side="left", padx=16)
         l3 = ttk.Frame(bloc3)
         l3.pack(fill="x", padx=6, pady=4)
         ttk.Label(l3, text="Fichier PDF :").pack(side="left")
@@ -211,6 +217,10 @@ class Application(tk.Tk):
         argv = [self.var_ged.get(), "--sosa1", self.sosa1.id, "-g", str(self.var_gen.get()),
                 "--ouverture", str(ouverture), "--police-min", self.var_pmin.get().replace(",", "."),
                 "--page-max", self.var_pmax.get().replace(",", "."), "-o", sortie]
+        if self.var_mariages.get():
+            argv.append("--mariages")
+        if self.var_implexes.get():
+            argv.append("--implexes")
         self.bouton_go.config(state="disabled")
         self._journal_effacer()
         self._journal(f"Génération : {' '.join(argv)}\n")

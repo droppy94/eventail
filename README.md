@@ -4,13 +4,15 @@ Eventail dessine un arbre d'ascendance en éventail à partir d'un fichier GEDCO
 
 J'ai écrit ce programme pour remplacer la fonction éventail de GenoPresse 2, qui n'est plus vendu ni maintenu. Il ne reprend rien de ce logiciel, ni code ni fichiers, seulement l'idée.
 
-Téléchargement pour Windows (lien direct, 23 Mo) : https://github.com/droppy94/eventail/raw/main/dist/Eventail.exe
+Téléchargement de la dernière version pour Windows : https://github.com/droppy94/eventail/releases/latest
 
 ## Ce qui le distingue
 
 Un éventail classique donne à chaque ancêtre un secteur d'angle fixe. À la vingtième génération cela fait 524 288 cases sur la couronne extérieure, ce qui est impossible à imprimer et illisible à l'écran. Eventail ne réserve de place qu'aux ancêtres réellement présents dans le fichier, et donne à chaque branche un angle proportionnel à ce qu'elle contient. Une lignée bien documentée s'élargit, une lignée qui s'arrête tôt reste étroite, et aucune case ne descend sous une taille de texte minimale (1 point par défaut). Le père est à gauche, la mère à droite.
 
 Le texte s'adapte à la case : nom et dates complètes quand il y a de la place, puis nom et années, puis prénom usuel et années, puis nom seul dans les cases les plus étroites.
+
+Deux options, actives par défaut dans la fenêtre : la date de mariage du couple est inscrite dans la case du père (x 27/01/1944), et les implexes, ces ancêtres qui apparaissent plusieurs fois dans l'arbre parce que deux lignées se rejoignent, sont colorés en orangé avec le nombre de positions qu'ils occupent (×2, ×3...). En ligne de commande : options --mariages et --implexes.
 
 ## Tailles d'arbre conseillées
 
@@ -28,12 +30,12 @@ Au delà de 25 générations on entre dans les lignages médiévaux où les impl
 
 ## Plateformes
 
-Eventail.exe fonctionne sous Windows 10 et 11, 64 bits, sans installation et sans Python. Windows signale au premier lancement que l'éditeur est inconnu, l'exécutable n'étant pas signé : Informations complémentaires, puis Exécuter quand même. L'empreinte SHA-256 est dans dist/Eventail.exe.sha256.
+Eventail.exe fonctionne sous Windows 10 et 11, 64 bits, sans installation et sans Python. Windows signale au premier lancement que l'éditeur est inconnu, l'exécutable n'étant pas signé : Informations complémentaires, puis Exécuter quand même. L'empreinte SHA-256 est fournie avec chaque version.
 
 Le programme lui-même est un script Python (eventail.py pour le moteur, eventail_gui.py pour la fenêtre). Il tourne aussi sous Linux et macOS avec Python 3.9 ou plus récent et la bibliothèque reportlab ; la fenêtre demande en plus Tkinter, fourni avec Python sur la plupart des systèmes. En ligne de commande :
 
     python eventail.py base.ged --liste "dupont"
-    python eventail.py base.ged --sosa1 @I8770@ -g 20 -o arbre.pdf
+    python eventail.py base.ged --sosa1 @I8770@ -g 20 --mariages --implexes -o arbre.pdf
     python eventail.py base.ged --sosa1 @I8770@ -g 12 --ouverture 360 -o cercle.pdf
 
 L'exécutable Windows accepte les mêmes arguments.
