@@ -36,7 +36,7 @@ from reportlab.lib.utils import simpleSplit
 
 import eventail
 
-VERSION = "0.1"
+VERSION = "0.2"
 MM = eventail.MM
 
 
@@ -64,26 +64,43 @@ class Triangle:
         self.y[-1] = h
 
     def cellules(self):
-        """Génère (g local 0..n-1, i, sosa, x0, x1, y0, y1) pour chaque case."""
+        """Génère (g local 0..n-1, i, sosa, x0, x1, y0, y1) pour chaque case.
+        Les séparations d'une bande sont réparties à mi-hauteur de la bande (et non sur
+        l'hypoténuse), et les cases d'extrémité s'étendent jusqu'aux côtés du triangle : les
+        cases rognées par les côtés gardent ainsi une surface utile comparable aux autres."""
         for g in range(self.n):
             nb = 2 ** g
             y0, y1 = self.y[g], self.y[g + 1]
-            cw = 2 * y1 / nb
+            y_ref = 0.5 * (y0 + y1)
+            cw = 2 * y_ref / nb
             for i in range(nb):
-                x0 = -y1 + i * cw
-                yield g, i, self.sosa * nb + i, x0, x0 + cw, y0, y1
+                x0 = -y_ref + i * cw
+                x1 = x0 + cw
+                if i == 0:
+                    x0 = -y1
+                if i == nb - 1:
+                    x1 = y1
+                yield g, i, self.sosa * nb + i, x0, x1, y0, y1
 
-    def boite_texte(self, g, x0, x1, y0, y1):
-        """Rectangle utile pour le texte, à l'intérieur du triangle (les cases du bord sont
-        coupées par les côtés x = ±y)."""
+    def boites_texte(self, g, x0, x1, y0, y1):
+        """Rectangles candidats pour le texte, à l'intérieur du triangle (|x| <= y) ; le rendu
+        essaie chacun et garde le plus lisible."""
         if g == 0:
-            return (-0.62 * y1, 0.62 * y1, 0.40 * y1, 0.97 * y1)
-        coupe = x0 < -y0 + 1e-6 or x1 > y0 - 1e-6
-        y_lo = y0
-        if coupe:
-            y_lo = y0 + 0.42 * (y1 - y0)
-        xa, xb = max(x0, -y_lo), min(x1, y_lo)
-        return (xa, xb, y_lo, y1)
+            return [(-0.62 * y1, 0.62 * y1, 0.40 * y1, 0.97 * y1)]
+        b = y1 - y0
+        boites = []
+        y_plein = max(y0, -x0, x1)          # hauteur à partir de laquelle la case a toute sa largeur
+        if y1 - y_plein >= 0.3 * b:
+            boites.append((x0, x1, y_plein, y1))
+        for f in (0.45, 0.6, 0.75):
+            y_lo = y0 + f * b
+            xa, xb = max(x0, -y_lo), min(x1, y_lo)
+            if xb - xa > 0.25 * (x1 - x0) and (not boites or (xa, xb, y_lo, y1) != boites[-1]):
+                boites.append((xa, xb, y_lo, y1))
+        xa, xb = max(x0, -y0), min(x1, y0)   # boîte haute et étroite sur toute la bande
+        if xb - xa > 0.25 * (x1 - x0):
+            boites.append((xa, xb, y0, y1))
+        return boites or [(max(x0, -y1 + 1), min(x1, y1 - 1), y0 + 0.8 * b, y1)]
 
 
 # ----------------------------------------------------------------------------------------
@@ -110,25 +127,29 @@ class RenduTriangle:
         return v * fs
 
     # ---- texte adaptatif dans une boîte (deux orientations possibles) ------------------------
-    def texte_boite(self, lignes_cands, xa, xb, ya, yb, fs_max, marge=0.9):
-        """lignes_cands : liste de (poids, [lignes]). Choisit variante et orientation, dessine."""
+    def texte_boite(self, lignes_cands, boites, fs_max, marge=0.9):
+        """lignes_cands : liste de (poids, [lignes]) ; boites : rectangles candidats.
+        Choisit variante, boîte et orientation, puis dessine."""
         c = self.c
-        W, H = xb - xa, yb - ya
-        if W <= 0 or H <= 0:
-            return 0
         meilleur = None
-        for poids, lignes in lignes_cands:
-            n = len(lignes)
-            for orient in ("h", "v"):
-                lw, lh = (W, H) if orient == "h" else (H, W)
-                fs = (lh * marge) / (n * 1.22)
-                for l in lignes:
-                    fs = min(fs, (lw * marge) / max(self.largeur(l), 1e-6))
-                fs = min(fs, fs_max)
-                score = min(fs, 7.5) * poids * (1.1 if orient == "h" else 1.0)
-                if meilleur is None or score > meilleur[0]:
-                    meilleur = (score, fs, lignes, orient)
-        _, fs, lignes, orient = meilleur
+        for (xa, xb, ya, yb) in boites:
+            W, H = xb - xa, yb - ya
+            if W <= 0 or H <= 0:
+                continue
+            for poids, lignes in lignes_cands:
+                n = len(lignes)
+                for orient in ("h", "v"):
+                    lw, lh = (W, H) if orient == "h" else (H, W)
+                    fs = (lh * marge) / (n * 1.22)
+                    for l in lignes:
+                        fs = min(fs, (lw * marge) / max(self.largeur(l), 1e-6))
+                    fs = min(fs, fs_max)
+                    score = min(fs, 8.5) * poids * (1.25 if orient == "h" else 1.0)
+                    if meilleur is None or score > meilleur[0]:
+                        meilleur = (score, fs, lignes, orient, (xa, xb, ya, yb))
+        if meilleur is None:
+            return 0
+        _, fs, lignes, orient, (xa, xb, ya, yb) = meilleur
         if fs < 1.5:
             return 0
         n = len(lignes)
@@ -188,32 +209,33 @@ class RenduTriangle:
         c.restoreState()
         # textes
         for g, i, sosa, x0, x1, y0, y1 in tri.cellules():
-            xa, xb, ya, yb = tri.boite_texte(g, x0, x1, y0, y1)
+            boites = tri.boites_texte(g, x0, x1, y0, y1)
+            xa, xb, ya, yb = boites[0]
             ind, mariage, implexe = contenu.get(sosa, (None, None, 0))
-            # numéro Sosa en haut à gauche de la case (en haut à droite pour les cases du bord droit)
+            haut = 0.0
+            bas = 0.0
+            # numéro Sosa en haut de la case (à gauche, ou à droite si le bord gauche est coupé)
             if not o.sans_sosa:
                 fs_n = max(4.0, min(6.5, (y1 - y0) * 0.16))
                 c.setFont(self.police, fs_n)
                 c.setFillColor(Color(0.35, 0.35, 0.4))
-                if x0 < -y0:
-                    c.drawString(min(xa, -y1 + (y1 - y0) + 1.5) if g else -0.3 * y1, y1 - fs_n - 1.2, str(sosa))
-                else:
-                    c.drawString(x0 + 1.5, y1 - fs_n - 1.2, str(sosa))
-                ya_txt = ya
-                yb_txt = yb - fs_n - 1.5
-            else:
-                ya_txt, yb_txt = ya, yb - 1.5
-            # renvoi vers le triangle suivant (dernière bande)
+                x_num = max(x0, -y1) + 1.5 if g else -0.3 * y1
+                if x0 < -y1 + 1e-6:
+                    x_num = -y1 + (y1 - y0) * 0.0 + 2.0 + (y1 - (y1 - fs_n - 1.2))   # juste à droite du côté
+                c.drawString(x_num, y1 - fs_n - 1.2, str(sosa))
+                haut = fs_n + 1.5
+            # renvoi vers le triangle suivant (dernière bande), en bas de la boîte
             if g == tri.n - 1 and sosa in suites:
                 fs_r = max(4.0, min(6.0, (y1 - y0) * 0.14))
                 c.setFont(self.police, fs_r)
                 c.setFillColor(Color(0.2, 0.2, 0.5))
                 c.drawRightString(xb - 1.5, ya + 1.5, f"→ n° {suites[sosa]}")
-                ya_txt = ya + fs_r + 2.0
+                bas = fs_r + 2.0
             if ind is None or o.vierge:
                 continue
+            boites_txt = [(bx0, bx1, by0 + (bas if by0 <= ya + 1e-6 else 0.0), by1 - haut) for (bx0, bx1, by0, by1) in boites]
             cands = eventail.Rendu.candidats(ind, mariage if o.mariages else None, implexe if o.implexes else 0)
-            self.texte_boite(cands, xa, xb, ya_txt, yb_txt, fs_max=o.police_max)
+            self.texte_boite(cands, boites_txt, fs_max=o.police_max)
         # étiquette du triangle le long du côté gauche, à l'extérieur du texte des cases : on
         # l'écrit dans la pointe, sous la case de départ, et le numéro d'ordre près de l'angle droit
         c.setFillColor(Color(0.2, 0.2, 0.5))
