@@ -30,6 +30,16 @@ En ligne de commande, mêmes arguments qu'eventail.py plus --mode berceau|deplac
 
     python eventail_geo.py base.ged --sosa1 @I8770@ -g 20 --mode deplacement --mariages --implexes -o arbre_geo.pdf
 
+## ArbreTriangle : le livret pliable à imprimer
+
+ArbreTriangle.exe est un troisième programme, pour ceux qui veulent emporter leur ascendance en déplacement. Il produit un PDF prêt à imprimer : chaque page A4 (ou A3) porte un carré à découper le long de la diagonale, soit deux triangles rectangles. Dans un triangle, la personne de départ est à la pointe et ses ancêtres montent par bandes vers l'hypoténuse, 5 générations par triangle (réglable de 3 à 6), père à gauche, mère à droite. Chaque triangle se plie sur sa hauteur ; les triangles pliés, classés par numéro, se collent dos à dos et forment un livret en accordéon. Les ancêtres de la dernière bande renvoient chacun au triangle qui les prolonge (« → n° 7 »), et la première page du PDF donne la notice d'assemblage avec l'index des triangles.
+
+Quelques réglages qui le distinguent d'un simple gabarit : les cases sont remplies depuis le GEDCOM (nom, dates, mariage dans la case de l'homme, implexes en orangé) ; le livret peut commencer à n'importe quel numéro Sosa, ce qui permet d'en faire un par branche ; les triangles dont l'ancêtre de départ est inconnu sont omis par défaut, ou imprimés vides pour être complétés à la main (option) ; on peut aussi imprimer un livret entièrement vierge, avec ou sans numéros Sosa, et en noir et blanc. Les marges sont réduites à 6 mm.
+
+    python arbre_triangle.py base.ged --sosa1 @I61@ -o livret.pdf
+    python arbre_triangle.py base.ged --sosa1 @I61@ --depart 20 --par-triangle 4 --tous -o livret_sosa20.pdf
+    python arbre_triangle.py --vierge --sans-sosa --sans-couleur -o livret_vierge.pdf
+
 ## Tailles d'arbre conseillées
 
 Le programme accepte n'importe quel nombre de générations, mais la page grandit avec le nombre d'ancêtres connus. Quelques repères mesurés sur une base de 52 000 individus :
@@ -48,7 +58,7 @@ Au delà de 25 générations on entre dans les lignages médiévaux où les impl
 
 Eventail.exe fonctionne sous Windows 10 et 11, 64 bits, sans installation et sans Python. Windows signale au premier lancement que l'éditeur est inconnu, l'exécutable n'étant pas signé : Informations complémentaires, puis Exécuter quand même. L'empreinte SHA-256 est fournie avec chaque version.
 
-Le programme lui-même est un script Python (eventail.py pour le moteur, eventail_gui.py pour la fenêtre ; eventail_geo.py, geoloc.py et eventail_geo_gui.py pour la version géographique, avec le dossier data). Il tourne aussi sous Linux et macOS avec Python 3.9 ou plus récent et la bibliothèque reportlab ; la fenêtre demande en plus Tkinter, fourni avec Python sur la plupart des systèmes. En ligne de commande :
+Le programme lui-même est un script Python (eventail.py pour le moteur, eventail_gui.py pour la fenêtre ; eventail_geo.py, geoloc.py et eventail_geo_gui.py pour la version géographique, avec le dossier data ; arbre_triangle.py et arbre_triangle_gui.py pour le livret). Il tourne aussi sous Linux et macOS avec Python 3.9 ou plus récent et la bibliothèque reportlab ; la fenêtre demande en plus Tkinter, fourni avec Python sur la plupart des systèmes. En ligne de commande :
 
     python eventail.py base.ged --liste "dupont"
     python eventail.py base.ged --sosa1 @I8770@ -g 20 --mariages --implexes -o arbre.pdf

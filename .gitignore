@@ -5,6 +5,8 @@ dist/*
 !dist/Eventail.exe.sha256
 !dist/EventailGeo.exe
 !dist/EventailGeo.exe.sha256
+!dist/ArbreTriangle.exe
+!dist/ArbreTriangle.exe.sha256
 __pycache__/
 *.spec
 *.pdf

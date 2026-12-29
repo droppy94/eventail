@@ -76,7 +76,7 @@ class Application(tk.Tk):
         self.sosa1 = None
 
         # 3. options
-        bloc3 = ttk.LabelFrame(cadre, text="3. Arbre")
+        self.bloc3 = bloc3 = ttk.LabelFrame(cadre, text="3. Arbre")
         bloc3.pack(fill="x", **pad)
         l1 = ttk.Frame(bloc3)
         l1.pack(fill="x", padx=6, pady=4)
@@ -115,7 +115,7 @@ class Application(tk.Tk):
         ttk.Checkbutton(l3, text="Ouvrir le PDF à la fin", variable=self.var_ouvrir).pack(side="left", padx=8)
 
         # 4. génération
-        bloc4 = ttk.Frame(cadre)
+        self.bloc4 = bloc4 = ttk.Frame(cadre)
         bloc4.pack(fill="both", expand=True, **pad)
         self.bouton_go = ttk.Button(bloc4, text="Générer l'arbre", command=self._generer, state="disabled")
         self.bouton_go.pack(anchor="w", pady=4)

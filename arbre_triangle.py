@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+arbre_triangle.py : livret d'ascendance en triangles pliables, à imprimer, depuis un GEDCOM.
+
+Principe. Chaque page porte un carré, découpé en deux triangles rectangles isocèles le long de
+la diagonale. Dans un triangle, la personne de départ occupe l'angle droit et ses ancêtres se
+déploient par générations en bandes parallèles à l'hypoténuse (N générations par triangle, 4 ou 5).
+Chaque triangle se plie sur sa hauteur ; les triangles pliés, classés par numéro Sosa de départ,
+se collent dos à dos (moitié droite du n° k contre moitié gauche du n° k+1) et forment un livret
+en accordéon. Les ancêtres de la dernière bande renvoient chacun au triangle qui les prolonge.
+
+Ce que produit le programme : un PDF vectoriel, marges réduites, avec une page de notice et
+d'index puis les pages de triangles (deux par page), prêtes à découper. Dates de mariage dans la
+case de l'homme, implexes repérés, numéros Sosa absolus (ceux du de cujus) ; livret commençant au
+Sosa de son choix ; triangles vierges, avec ou sans numéros, pour compléter à la main.
+
+    python arbre_triangle.py base.ged --sosa1 @I61@ -o livret.pdf
+    python arbre_triangle.py base.ged --sosa1 @I61@ --depart 20 --par-triangle 4 -o livret_sosa20.pdf
+    python arbre_triangle.py base.ged --sosa1 @I61@ --tous -o livret_complet.pdf     (triangles vides inclus)
+    python arbre_triangle.py --vierge --par-triangle 5 -o livret_vierge.pdf            (à remplir à la main)
+"""
+
+import argparse
+import datetime
+import math
+import os
+import sys
+from collections import defaultdict
+
+from reportlab.lib.colors import Color
+from reportlab.lib.pagesizes import A4, A3
+from reportlab.pdfgen import canvas as rl_canvas
+from reportlab.pdfbase import pdfmetrics
+from reportlab.lib.utils import simpleSplit
+
+import eventail
+
+VERSION = "0.1"
+MM = eventail.MM
+
+
+# ----------------------------------------------------------------------------------------
+# Géométrie d'un triangle (repère local : angle droit en (0,0), hypoténuse horizontale en y = h)
+# ----------------------------------------------------------------------------------------
+
+class Triangle:
+    """Un triangle du livret : personne de départ (Sosa s, génération g0 par rapport au de cujus),
+    N générations. Repère local : origine à l'angle droit, axe y vers l'hypoténuse (y = h),
+    bords latéraux x = ±y."""
+
+    def __init__(self, numero, sosa_depart, gen_depart, n_gen, h):
+        self.numero = numero
+        self.sosa = sosa_depart
+        self.gen0 = gen_depart
+        self.n = n_gen
+        self.h = h
+        # hauteurs des bandes : la bande de départ (pointe) un peu plus haute, les autres égales
+        poids = [1.35] + [1.0] * (n_gen - 1)
+        tot = sum(poids)
+        self.y = [0.0]
+        for p in poids:
+            self.y.append(self.y[-1] + h * p / tot)
+        self.y[-1] = h
+
+    def cellules(self):
+        """Génère (g local 0..n-1, i, sosa, x0, x1, y0, y1) pour chaque case."""
+        for g in range(self.n):
+            nb = 2 ** g
+            y0, y1 = self.y[g], self.y[g + 1]
+            cw = 2 * y1 / nb
+            for i in range(nb):
+                x0 = -y1 + i * cw
+                yield g, i, self.sosa * nb + i, x0, x0 + cw, y0, y1
+
+    def boite_texte(self, g, x0, x1, y0, y1):
+        """Rectangle utile pour le texte, à l'intérieur du triangle (les cases du bord sont
+        coupées par les côtés x = ±y)."""
+        if g == 0:
+            return (-0.62 * y1, 0.62 * y1, 0.40 * y1, 0.97 * y1)
+        coupe = x0 < -y0 + 1e-6 or x1 > y0 - 1e-6
+        y_lo = y0
+        if coupe:
+            y_lo = y0 + 0.42 * (y1 - y0)
+        xa, xb = max(x0, -y_lo), min(x1, y_lo)
+        return (xa, xb, y_lo, y1)
+
+
+# ----------------------------------------------------------------------------------------
+# Rendu
+# ----------------------------------------------------------------------------------------
+
+GRIS_TRAIT = Color(0.25, 0.25, 0.3)
+ORANGE_IMPLEXE = Color(1.0, 0.86, 0.62)
+BLANC = Color(1, 1, 1)
+
+
+class RenduTriangle:
+    def __init__(self, c, police, options):
+        self.c = c
+        self.police = police
+        self.o = options
+        self._lw = {}
+
+    def largeur(self, t, fs=1.0):
+        v = self._lw.get(t)
+        if v is None:
+            v = pdfmetrics.stringWidth(t, self.police, 1.0)
+            self._lw[t] = v
+        return v * fs
+
+    # ---- texte adaptatif dans une boîte (deux orientations possibles) ------------------------
+    def texte_boite(self, lignes_cands, xa, xb, ya, yb, fs_max, marge=0.9):
+        """lignes_cands : liste de (poids, [lignes]). Choisit variante et orientation, dessine."""
+        c = self.c
+        W, H = xb - xa, yb - ya
+        if W <= 0 or H <= 0:
+            return 0
+        meilleur = None
+        for poids, lignes in lignes_cands:
+            n = len(lignes)
+            for orient in ("h", "v"):
+                lw, lh = (W, H) if orient == "h" else (H, W)
+                fs = (lh * marge) / (n * 1.22)
+                for l in lignes:
+                    fs = min(fs, (lw * marge) / max(self.largeur(l), 1e-6))
+                fs = min(fs, fs_max)
+                score = min(fs, 7.5) * poids * (1.1 if orient == "h" else 1.0)
+                if meilleur is None or score > meilleur[0]:
+                    meilleur = (score, fs, lignes, orient)
+        _, fs, lignes, orient = meilleur
+        if fs < 1.5:
+            return 0
+        n = len(lignes)
+        c.setFont(self.police, fs)
+        c.setFillColor(Color(0, 0, 0))
+        cx, cy = 0.5 * (xa + xb), 0.5 * (ya + yb)
+        inter = fs * 1.22
+        c.saveState()
+        c.translate(cx, cy)
+        if orient == "v":
+            c.rotate(90)
+        for i, l in enumerate(lignes):
+            dy = ((n - 1) / 2.0 - i) * inter
+            c.drawCentredString(0, dy - 0.35 * fs, l)
+        c.restoreState()
+        return fs
+
+    # ---- un triangle complet ------------------------------------------------------------------
+    def dessiner(self, tri, contenu, suites, couleurs, titre_livret):
+        """contenu : sosa -> (Individu|None, mariage_txt|None, implexe_n) ; suites : sosa -> numéro de triangle."""
+        c = self.c
+        o = self.o
+        h = tri.h
+        # fond des cases
+        for g, i, sosa, x0, x1, y0, y1 in tri.cellules():
+            ind, mariage, implexe = contenu.get(sosa, (None, None, 0))
+            if o.couleur:
+                coul = ORANGE_IMPLEXE if (o.implexes and implexe > 1) else couleurs[tri.gen0 + g]
+            else:
+                coul = BLANC
+            p = c.beginPath()
+            # polygone de la case coupé par le triangle
+            pts = self._polygone_case(x0, x1, y0, y1)
+            p.moveTo(*pts[0])
+            for pt in pts[1:]:
+                p.lineTo(*pt)
+            p.close()
+            c.setFillColor(coul)
+            c.setStrokeColor(GRIS_TRAIT)
+            c.setLineWidth(0.5 if g == 0 else 0.35)
+            c.drawPath(p, stroke=1, fill=1)
+        # séparations de générations plus marquées
+        c.setLineWidth(0.8)
+        for g in range(1, tri.n):
+            yg = tri.y[g]
+            c.line(-yg, yg, yg, yg)
+        # contour
+        c.setLineWidth(0.8)
+        c.line(-h, h, 0, 0)
+        c.line(0, 0, h, h)
+        # trait de pliure (hauteur) en pointillé fin
+        c.saveState()
+        c.setDash(2, 2)
+        c.setLineWidth(0.3)
+        c.setStrokeColor(Color(0.5, 0.5, 0.5))
+        c.line(0, 0, 0, h)
+        c.restoreState()
+        # textes
+        for g, i, sosa, x0, x1, y0, y1 in tri.cellules():
+            xa, xb, ya, yb = tri.boite_texte(g, x0, x1, y0, y1)
+            ind, mariage, implexe = contenu.get(sosa, (None, None, 0))
+            # numéro Sosa en haut à gauche de la case (en haut à droite pour les cases du bord droit)
+            if not o.sans_sosa:
+                fs_n = max(4.0, min(6.5, (y1 - y0) * 0.16))
+                c.setFont(self.police, fs_n)
+                c.setFillColor(Color(0.35, 0.35, 0.4))
+                if x0 < -y0:
+                    c.drawString(min(xa, -y1 + (y1 - y0) + 1.5) if g else -0.3 * y1, y1 - fs_n - 1.2, str(sosa))
+                else:
+                    c.drawString(x0 + 1.5, y1 - fs_n - 1.2, str(sosa))
+                ya_txt = ya
+                yb_txt = yb - fs_n - 1.5
+            else:
+                ya_txt, yb_txt = ya, yb - 1.5
+            # renvoi vers le triangle suivant (dernière bande)
+            if g == tri.n - 1 and sosa in suites:
+                fs_r = max(4.0, min(6.0, (y1 - y0) * 0.14))
+                c.setFont(self.police, fs_r)
+                c.setFillColor(Color(0.2, 0.2, 0.5))
+                c.drawRightString(xb - 1.5, ya + 1.5, f"→ n° {suites[sosa]}")
+                ya_txt = ya + fs_r + 2.0
+            if ind is None or o.vierge:
+                continue
+            cands = eventail.Rendu.candidats(ind, mariage if o.mariages else None, implexe if o.implexes else 0)
+            self.texte_boite(cands, xa, xb, ya_txt, yb_txt, fs_max=o.police_max)
+        # étiquette du triangle le long du côté gauche, à l'extérieur du texte des cases : on
+        # l'écrit dans la pointe, sous la case de départ, et le numéro d'ordre près de l'angle droit
+        c.setFillColor(Color(0.2, 0.2, 0.5))
+        fs_e = 7.0
+        c.setFont(self.police, fs_e)
+        c.saveState()
+        c.translate(0.0, 0.17 * tri.y[1])
+        c.drawCentredString(0, 0, f"n° {tri.numero}")
+        c.restoreState()
+        c.setFont(self.police, 5.0)
+        c.setFillColor(Color(0.4, 0.4, 0.45))
+        # titre le long du côté droit (lisible une fois le triangle plié)
+        c.saveState()
+        c.translate(0.55 * h, 0.55 * h)
+        c.rotate(45)
+        c.drawCentredString(0, 2.5, titre_livret)
+        c.restoreState()
+
+    def _polygone_case(self, x0, x1, y0, y1):
+        """Polygone de la case [x0,x1]×[y0,y1] coupé par les côtés |x| <= y du triangle."""
+        pts = []
+        # on parcourt le rectangle et on coupe avec le triangle (convexe) : clipping Sutherland-Hodgman
+        poly = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        for (a, b, cte) in ((1, -1, 0.0), (-1, -1, 0.0)):   # x - y <= 0 ; -x - y <= 0
+            out = []
+            for i in range(len(poly)):
+                P, Q = poly[i], poly[(i + 1) % len(poly)]
+                fp = a * P[0] + b * P[1] - cte
+                fq = a * Q[0] + b * Q[1] - cte
+                if fp <= 0:
+                    out.append(P)
+                if (fp < 0 < fq) or (fq < 0 < fp):
+                    t = fp / (fp - fq)
+                    out.append((P[0] + t * (Q[0] - P[0]), P[1] + t * (Q[1] - P[1])))
+            poly = out
+            if not poly:
+                break
+        return poly or [(x0, y1), (x1, y1), (0.5 * (x0 + x1), y1)]
+
+
+# ----------------------------------------------------------------------------------------
+# Construction du livret
+# ----------------------------------------------------------------------------------------
+
+def construire_livret(racine_ind, index_sosa_global, depart, n_gen, niveaux, tous, max_sosa_connu):
+    """Liste de triangles (numéro, sosa de départ, génération de départ) dans l'ordre du livret.
+    index_sosa_global : sosa -> Individu pour toute l'ascendance du de cujus."""
+    triangles = []
+    gen_depart = int(math.floor(math.log2(depart)))
+    file = [(depart, gen_depart, 0)]
+    while file:
+        sosa, gen, niveau = file.pop(0)
+        if not tous and sosa not in index_sosa_global and sosa != depart:
+            continue
+        triangles.append((sosa, gen))
+        if niveau + 1 < niveaux:
+            base = sosa * 2 ** (n_gen - 1)
+            for i in range(2 ** (n_gen - 1)):
+                file.append((base + i, gen + n_gen - 1, niveau + 1))
+    triangles.sort(key=lambda t: t[0])
+    return triangles
+
+
+def main(argv=None, individus=None):
+    ap = argparse.ArgumentParser(description="Livret d'ascendance en triangles pliables (PDF) depuis un GEDCOM.")
+    ap.add_argument("gedcom", nargs="?", help="fichier .ged (facultatif avec --vierge)")
+    ap.add_argument("--sosa1", help="identifiant (@I123@) ou nom « Prénom NOM » du de cujus")
+    ap.add_argument("-o", "--sortie", help="fichier PDF de sortie")
+    ap.add_argument("--par-triangle", type=int, default=5, choices=[3, 4, 5, 6], help="générations par triangle (défaut 5)")
+    ap.add_argument("--depart", type=int, default=1, help="numéro Sosa de départ du livret (défaut 1)")
+    ap.add_argument("--niveaux", type=int, default=2, help="niveaux de triangles : 1 = un seul triangle, 2 = triangle de départ + ses suites (défaut), 3 = encore une couche")
+    ap.add_argument("--tous", action="store_true", help="inclure aussi les triangles dont l'ancêtre de départ est inconnu (à compléter à la main)")
+    ap.add_argument("--vierge", action="store_true", help="cases vides (numéros Sosa seulement), pour remplir à la main")
+    ap.add_argument("--sans-sosa", action="store_true", help="ne pas imprimer les numéros Sosa")
+    ap.add_argument("--sans-couleur", action="store_true", help="fonds blancs (impression noir et blanc)")
+    ap.add_argument("--mariages", action="store_true", default=True, help="date de mariage dans la case de l'homme (défaut)")
+    ap.add_argument("--sans-mariages", action="store_true", help="ne pas inscrire les dates de mariage")
+    ap.add_argument("--implexes", action="store_true", default=True, help="repérer les implexes (défaut)")
+    ap.add_argument("--sans-implexes", action="store_true")
+    ap.add_argument("--format", default="A4", choices=["A4", "A3"], help="format de page (défaut A4)")
+    ap.add_argument("--marge", type=float, default=6.0, help="marge d'impression en mm (défaut 6)")
+    ap.add_argument("--police-max", type=float, default=10.0, help="taille maximale du texte en points")
+    ap.add_argument("--police", help="fichier .ttf")
+    ap.add_argument("--titre", help="titre du livret")
+    args = ap.parse_args(argv)
+    args.couleur = not args.sans_couleur
+    args.mariages = not args.sans_mariages
+    args.implexes = not args.sans_implexes
+    if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+    n_gen = args.par_triangle
+    racine_ind = None
+    index_sosa = {}
+    occurrences = defaultdict(int)
+    if not args.vierge:
+        if not args.gedcom or not args.sosa1:
+            sys.exit("Indiquez le fichier GEDCOM et le de cujus (--sosa1), ou utilisez --vierge.")
+        if individus is None:
+            individus = eventail.charger_base(args.gedcom)
+            print(f"{len(individus)} individus lus dans {args.gedcom}")
+        racine_ind = eventail.choisir_racine(individus, args.sosa1)
+        print(f"De cujus : {racine_ind.id} {racine_ind.prenoms} {racine_ind.nom.upper()}")
+        # ascendance complète jusqu'à la profondeur utile
+        prof = int(math.floor(math.log2(args.depart))) + args.niveaux * (n_gen - 1) + 1
+        _, cases = eventail.construire_arbre(racine_ind, prof)
+        for k in cases:
+            index_sosa[k.sosa] = k.ind
+            occurrences[k.ind.id] += 1
+    elif args.gedcom and args.sosa1:
+        pass
+
+    triangles_def = construire_livret(racine_ind, index_sosa, args.depart, n_gen, args.niveaux,
+                                      args.tous or args.vierge, None)
+    if not triangles_def:
+        sys.exit("Aucun triangle à produire (ancêtre de départ inconnu ?).")
+
+    # page et carré
+    page = A4 if args.format == "A4" else A3
+    pw, ph = page
+    marge = args.marge * MM
+    cote = min(pw, ph) - 2 * marge                 # côté du carré
+    h = cote / math.sqrt(2)                        # hauteur de chaque triangle (= demi-diagonale)
+    y_carre = ph - marge - cote                    # bas du carré (carré en haut de page)
+    x_carre = marge
+
+    sortie = args.sortie or ("livret_triangles.pdf" if args.vierge else
+                             f"{racine_ind.nom.upper()}_{racine_ind.prenoms.split()[0]}_livret_triangles.pdf".replace(" ", "_"))
+    police = eventail.trouver_police(args.police)
+    c = rl_canvas.Canvas(sortie, pagesize=page, pageCompression=1)
+    titre = args.titre or (f"Ascendance de {racine_ind.prenoms} {racine_ind.nom.upper()}" if racine_ind else "Livret d'ascendance")
+    if args.depart != 1:
+        titre += f" à partir du Sosa {args.depart}"
+    c.setTitle(titre)
+    rendu = RenduTriangle(c, police, args)
+    couleurs = {g: eventail.palette(g, 40) for g in range(0, 80)}
+
+    # numérotation et renvois
+    triangles = []
+    numero = {}
+    for i, (sosa, gen) in enumerate(triangles_def, 1):
+        triangles.append(Triangle(i, sosa, gen, n_gen, h))
+        numero[sosa] = i
+
+    def contenu_triangle(tri):
+        d = {}
+        for g, i, sosa, *_ in tri.cellules():
+            ind = index_sosa.get(sosa)
+            mariage = None
+            if ind is not None and sosa % 2 == 0 and sosa > 1:
+                enfant = index_sosa.get(sosa // 2)
+                if enfant is not None and enfant.mariage_parents:
+                    mariage = enfant.mariage_parents[0]
+            implexe = occurrences[ind.id] if ind is not None else 0
+            d[sosa] = (ind, mariage, implexe)
+        return d
+
+    # ---- page 1 : notice et index
+    c.setFont(police, 16)
+    c.drawString(marge, ph - marge - 16, titre)
+    c.setFont(police, 10)
+    y = ph - marge - 36
+    nb_pages = (len(triangles) + 1) // 2
+    lignes = [
+        f"Livret en triangles pliables : {len(triangles)} triangles de {n_gen} générations, sur {nb_pages} page(s) de {args.format}, "
+        f"soit les générations {int(math.floor(math.log2(args.depart))) + 1} à {int(math.floor(math.log2(args.depart))) + args.niveaux * (n_gen - 1) + 1} "
+        f"à partir du Sosa {args.depart}.",
+        "",
+        "Assemblage",
+        "1. Découper chaque carré le long de son bord, puis le long de la diagonale pointillée : deux triangles par page.",
+        "2. Plier chaque triangle en deux le long du trait pointillé fin qui joint l'angle droit au milieu de l'hypoténuse, faces imprimées vers l'extérieur.",
+        "3. Classer les triangles pliés par numéro d'ordre croissant (n° 1, 2, 3...), angle droit en bas.",
+        "4. Coller la moitié droite du triangle n° 1 dos à dos contre la moitié gauche du n° 2, puis continuer ainsi : on obtient un livret en accordéon qui se feuillette et se déplie.",
+        "",
+        "Lecture",
+        "Dans chaque triangle, la personne de départ est à la pointe ; chaque bande vers l'hypoténuse est une génération, le père à gauche, "
+        "la mère à droite. Les numéros sont ceux de Sosa-Stradonitz du de cujus (1 = de cujus, 2 = père, 3 = mère, n = enfant de 2n et 2n+1). "
+        "Dans la dernière bande, « → n° k » renvoie au triangle qui prolonge cet ancêtre. La date de mariage (x) est dans la case de l'homme."
+        + (" Les cases orangées sont des implexes : l'ancêtre apparaît à plusieurs endroits (×n)." if args.implexes and args.couleur else ""),
+        "",
+        "Index des triangles",
+    ]
+    largeur_texte = pw - 2 * marge - 62 * MM          # place à droite pour le schéma
+    for l in lignes:
+        if l in ("Assemblage", "Lecture", "Index des triangles"):
+            c.setFont(police, 11)
+            y -= 4
+            c.drawString(marge, y, l)
+            c.setFont(police, 10)
+            y -= 13
+            continue
+        for morceau in (simpleSplit(l, police, 10, largeur_texte) if l else [""]):
+            c.drawString(marge, y, morceau)
+            y -= 13
+    # schéma d'un triangle : départ à la pointe, bandes, pliure, assemblage
+    sx, sy, sh = pw - marge - 30 * MM, ph - marge - 95 * MM, 26 * MM
+    c.saveState()
+    c.translate(sx, sy)
+    c.setStrokeColor(GRIS_TRAIT)
+    c.setLineWidth(0.6)
+    c.line(-sh, sh, 0, 0); c.line(0, 0, sh, sh); c.line(-sh, sh, sh, sh)
+    for f in (0.32, 0.55, 0.78):
+        c.line(-f * sh, f * sh, f * sh, f * sh)
+    c.setDash(2, 2); c.setLineWidth(0.3); c.line(0, 0, 0, sh); c.setDash()
+    c.setFont(police, 6.5); c.setFillColor(Color(0.2, 0.2, 0.2))
+    c.drawCentredString(0, 0.12 * sh, "départ")
+    c.drawCentredString(0, 1.04 * sh, "générations suivantes, père à gauche, mère à droite")
+    c.drawString(0.03 * sh, 0.62 * sh, "pliure")
+    c.restoreState()
+    # accordéon
+    c.saveState()
+    c.translate(sx - 28 * MM, sy - 22 * MM)
+    c.setStrokeColor(GRIS_TRAIT); c.setLineWidth(0.6)
+    pas = 7 * MM
+    for i in range(5):
+        x0 = i * pas
+        c.line(x0, 0, x0 + pas / 2, 12 * MM)
+        c.line(x0 + pas / 2, 12 * MM, x0 + pas, 0)
+    c.setFont(police, 6.5); c.setFillColor(Color(0.2, 0.2, 0.2))
+    c.drawString(0, -8, "triangles pliés, collés dos à dos en accordéon (n° 1, 2, 3...)")
+    c.restoreState()
+    c.setFont(police, 8.5)
+    col = 0
+    y_idx = y
+    for tri in triangles:
+        ind = index_sosa.get(tri.sosa)
+        nom = f"{ind.prenoms} {ind.nom.upper()}" if ind else ("(à compléter)" if not args.vierge else "")
+        if nom and ind is not None:
+            an = ind.naissance[1] if ind.naissance else None
+            if an:
+                nom += f" ({an})"
+        texte_idx = f"n° {tri.numero:>3}   Sosa {tri.sosa:<6} {nom}"
+        if y < marge + 10:
+            col += 1
+            y = y_idx
+            if col > 2:
+                break
+        c.drawString(marge + col * (pw - 2 * marge) / 3, y, texte_idx[:60])
+        y -= 10.5
+    c.setFont(police, 7)
+    c.setFillColor(Color(0.4, 0.4, 0.4))
+    c.drawString(marge, marge, f"Généré le {datetime.date.today():%d/%m/%Y} par arbre_triangle.py {VERSION} (licence MIT).")
+    c.showPage()
+
+    # ---- pages de triangles : deux par carré
+    for p in range(nb_pages):
+        tA = triangles[2 * p]
+        tB = triangles[2 * p + 1] if 2 * p + 1 < len(triangles) else None
+        # repères de découpe : bord du carré et diagonale
+        c.saveState()
+        c.setStrokeColor(Color(0.45, 0.45, 0.45))
+        c.setLineWidth(0.4)
+        c.setDash(3, 3)
+        c.rect(x_carre, y_carre, cote, cote, stroke=1, fill=0)
+        c.line(x_carre, y_carre, x_carre + cote, y_carre + cote)
+        c.restoreState()
+        # triangle A : angle droit en bas à droite, repère local tourné de +45° (haut local vers le haut-gauche)
+        c.saveState()
+        c.translate(x_carre + cote, y_carre)
+        c.rotate(45)
+        c.saveState()
+        p_clip = c.beginPath()
+        p_clip.moveTo(0, 0); p_clip.lineTo(-h, h); p_clip.lineTo(h, h); p_clip.close()
+        c.clipPath(p_clip, stroke=0, fill=0)
+        rendu.dessiner(tA, contenu_triangle(tA), numero, couleurs, titre)
+        c.restoreState()
+        c.restoreState()
+        if tB is not None:
+            # triangle B : angle droit en haut à gauche, repère tourné de 225°
+            c.saveState()
+            c.translate(x_carre, y_carre + cote)
+            c.rotate(225)
+            c.saveState()
+            p_clip = c.beginPath()
+            p_clip.moveTo(0, 0); p_clip.lineTo(-h, h); p_clip.lineTo(h, h); p_clip.close()
+            c.clipPath(p_clip, stroke=0, fill=0)
+            rendu.dessiner(tB, contenu_triangle(tB), numero, couleurs, titre)
+            c.restoreState()
+            c.restoreState()
+        # pied de page
+        c.setFont(police, 7)
+        c.setFillColor(Color(0.4, 0.4, 0.4))
+        libelle = f"{titre}   page {p + 1}/{nb_pages}   triangles n° {tA.numero}" + (f" et {tB.numero}" if tB else "")
+        c.drawString(marge, y_carre - 9, libelle)
+        c.showPage()
+    c.save()
+    nb_cases = sum(1 for t in triangles for s in (cell[2] for cell in t.cellules()) if s in index_sosa)
+    print(f"{len(triangles)} triangles sur {nb_pages} pages, {nb_cases} cases renseignées.")
+    print(f"PDF écrit : {sortie} ({os.path.getsize(sortie) / 1e6:.1f} Mo)")
+
+
+if __name__ == "__main__":
+    main()
