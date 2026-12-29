@@ -30,7 +30,7 @@ class Application(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"Éventail généalogique  (eventail.py {eventail.VERSION})")
-        self.minsize(760, 620)
+        self.minsize(780, 640)
         self.individus = None
         self.candidats = []
         self.file_messages = queue.Queue()

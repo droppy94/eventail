@@ -719,7 +719,11 @@ def lister(inds, limite=60):
         print(f"  ... ({len(inds)} au total)")
 
 
-def main(argv=None, individus=None):
+def main(argv=None, individus=None, couleur_case=None, legende=None):
+    """argv : arguments de la ligne de commande ; individus : base déjà chargée (facultatif).
+    couleur_case(case, contexte) -> Color ou None : point d'accroche facultatif pour colorer les cases
+    autrement que par génération (utilisé par eventail_geo). legende(canvas, x, y, largeur, hauteur) :
+    dessin facultatif d'une légende dans le cartouche."""
     ap = argparse.ArgumentParser(description="Arbre d'ascendance en éventail (PDF vectoriel) depuis un GEDCOM.")
     ap.add_argument("gedcom", help="fichier .ged")
     ap.add_argument("--sosa1", help="identifiant (@I123@) ou nom « Prénom NOM » du de cujus")
@@ -809,14 +813,15 @@ def main(argv=None, individus=None):
     echelle = arc_min_pt                         # points par unité
     marge_pt = 12 * MM
     titre_pt = 28 * MM
+    legende_pt = 22 * MM if legende is not None else 0.0   # bande supplémentaire sous le cartouche
     largeur_pt = (xmax - xmin) * echelle + 2 * marge_pt
-    hauteur_pt = (ymax - ymin) * echelle + 2 * marge_pt + titre_pt
+    hauteur_pt = (ymax - ymin) * echelle + 2 * marge_pt + titre_pt + legende_pt
     page_max_pt = args.page_max * MM
     if max(largeur_pt, hauteur_pt) > page_max_pt:
-        f = (page_max_pt - 2 * marge_pt - titre_pt) / max((xmax - xmin) * echelle, (ymax - ymin) * echelle)
+        f = (page_max_pt - 2 * marge_pt - titre_pt - legende_pt) / max((xmax - xmin) * echelle, (ymax - ymin) * echelle)
         echelle *= f
         largeur_pt = (xmax - xmin) * echelle + 2 * marge_pt
-        hauteur_pt = (ymax - ymin) * echelle + 2 * marge_pt + titre_pt
+        hauteur_pt = (ymax - ymin) * echelle + 2 * marge_pt + titre_pt + legende_pt
     police_min_reelle = echelle / (1.22 * 2.0)
     print(f"Page : {largeur_pt / MM:.0f} x {hauteur_pt / MM:.0f} mm ; texte minimal env. {police_min_reelle:.2f} pt "
           f"(lisible à l'écran vers {max(1, round(8 / police_min_reelle)) * 100} % de zoom)")
@@ -827,6 +832,7 @@ def main(argv=None, individus=None):
         print(f"Page supérieure à 5,08 m : UserUnit = {user_unit:.3f} sera inscrit (pypdf requis).")
 
     index_sosa = {k.sosa: k.ind for k in cases}
+    contexte = {"index_sosa": index_sosa, "racine": racine_ind, "args": args, "occurrences": None}
 
     # --- dessin
     sortie = args.sortie or (os.path.splitext(os.path.basename(args.gedcom))[0] + "_eventail.pdf")
@@ -837,7 +843,7 @@ def main(argv=None, individus=None):
     c.setTitle(f"Ascendance de {racine_ind.prenoms} {racine_ind.nom.upper()} sur {max_gen} générations")
     c.setAuthor("eventail.py")
     cx = marge_pt - xmin * echelle
-    cy = marge_pt + titre_pt - ymin * echelle
+    cy = marge_pt + titre_pt + legende_pt - ymin * echelle
     lw = max(0.04, 0.06 * echelle)
     c.setStrokeColor(Color(0.25, 0.25, 0.3))
     rendu = Rendu(c, police, fs_max=args.police_max, echelle=echelle)
@@ -849,6 +855,7 @@ def main(argv=None, individus=None):
         occurrences[k.ind.id] += 1
     nb_implexes = sum(1 for v in occurrences.values() if v > 1)
     couleur_implexe = Color(1.0, 0.86, 0.62)   # orangé clair
+    contexte["occurrences"] = occurrences
     for i, k in enumerate(cases):
         mariage = None
         if args.mariages and k.sosa % 2 == 0 and k.gen > 0:
@@ -861,6 +868,10 @@ def main(argv=None, individus=None):
                 mariage = e_ind.mariage_parents[0]
         implexe = occurrences[k.ind.id] if args.implexes else 0
         couleur = couleur_implexe if (args.implexes and implexe > 1) else couleurs[k.gen]
+        if couleur_case is not None:
+            cc = couleur_case(k, contexte)
+            if cc is not None:
+                couleur = cc
         rendu.case(k, geo, cx, cy, couleur, lw, mariage=mariage, implexe=implexe)
         if i and i % 20000 == 0:
             print(f"  ... {i} cases dessinées")
@@ -887,7 +898,7 @@ def main(argv=None, individus=None):
     titre = args.titre or f"Ascendance de {racine_ind.prenoms} {racine_ind.nom.upper()}"
     fs_t = min(36.0, max(8.0, largeur_pt / 60))
     c.setFont(police, fs_t)
-    c.drawString(marge_pt, marge_pt + titre_pt * 0.55, titre)
+    c.drawString(marge_pt, marge_pt + legende_pt + titre_pt * 0.55, titre)
     c.setFont(police, fs_t * 0.45)
     nb_ind = len({k.ind.id for k in cases})
     info = (f"{max_gen} générations, {len(cases)} positions Sosa occupées, {nb_ind} ancêtres distincts"
@@ -895,7 +906,9 @@ def main(argv=None, individus=None):
             + ("Dates de mariage (x) dans la case du père. " if args.mariages else "")
             + f"Éventail à secteurs proportionnels : l'angle de chaque branche est proportionnel à sa taille. "
             f"Père à gauche, mère à droite. Généré le {datetime.date.today():%d/%m/%Y} par eventail.py {VERSION}.")
-    c.drawString(marge_pt, marge_pt + titre_pt * 0.25, info)
+    c.drawString(marge_pt, marge_pt + legende_pt + titre_pt * 0.25, info)
+    if legende is not None:
+        legende(c, marge_pt, marge_pt, largeur_pt - 2 * marge_pt, legende_pt, police)
     c.showPage()
     c.save()
 

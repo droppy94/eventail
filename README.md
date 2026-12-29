@@ -14,6 +14,22 @@ Le texte s'adapte à la case : nom et dates complètes quand il y a de la place,
 
 Deux options, actives par défaut dans la fenêtre : la date de mariage du couple est inscrite dans la case du père (x 27/01/1944), et les implexes, ces ancêtres qui apparaissent plusieurs fois dans l'arbre parce que deux lignées se rejoignent, sont colorés en orangé avec le nombre de positions qu'ils occupent (×2, ×3...). En ligne de commande : options --mariages et --implexes.
 
+## EventailGeo : la même roue, colorée par les lieux
+
+EventailGeo.exe est un second programme, construit sur le même moteur, qui colore les cases d'après les lieux de vie des ancêtres au lieu de la génération. Le lieu retenu est la naissance, sinon le baptême, le mariage, le décès ou l'inhumation. Trois lectures :
+
+- Déplacement : chaque case prend la couleur de la distance entre le lieu de l'ancêtre et celui de son enfant. Les lignées sédentaires restent jaune pâle, les migrants ressortent en vert puis en violet. C'est le mode par défaut.
+- Berceau : distance au lieu de naissance de la personne de départ, ou à un lieu que l'on indique. On voit d'où viennent les branches.
+- Terroirs : une couleur par département ou par pays, avec la légende des plus fréquents.
+
+L'échelle des distances est logarithmique et se cale d'elle-même sur l'arbre (son maximum est arrondi au dessus du 98e centile des distances, pour qu'un croisé ou un émigré ne l'écrase pas). Les lieux non reconnus sont en gris et les plus fréquents sont listés dans le journal, ce qui est aussi un bon moyen de repérer les lieux mal saisis dans sa base.
+
+Le géocodage se fait hors ligne, avec deux référentiels embarqués : les communes françaises (Etalab, avec les anciens codes INSEE et les communes déléguées, centroïdes calculés sur les contours) et les villes de plus de 1 000 habitants des pays voisins et d'émigration (GeoNames). Sur une base de 52 000 individus aux lieux saisis au format Geneanet (Commune, code INSEE ou postal, département, région, pays), 95,8 % des lieux sont placés exactement, 3,6 % de façon approchée (commune voisine, centre du code postal ou du département, province étrangère) et 0,6 % restent inconnus.
+
+En ligne de commande, mêmes arguments qu'eventail.py plus --mode berceau|deplacement|terroir, --reference "Commune, département" et --dmax (borne de l'échelle en km) :
+
+    python eventail_geo.py base.ged --sosa1 @I8770@ -g 20 --mode deplacement --mariages --implexes -o arbre_geo.pdf
+
 ## Tailles d'arbre conseillées
 
 Le programme accepte n'importe quel nombre de générations, mais la page grandit avec le nombre d'ancêtres connus. Quelques repères mesurés sur une base de 52 000 individus :
@@ -32,7 +48,7 @@ Au delà de 25 générations on entre dans les lignages médiévaux où les impl
 
 Eventail.exe fonctionne sous Windows 10 et 11, 64 bits, sans installation et sans Python. Windows signale au premier lancement que l'éditeur est inconnu, l'exécutable n'étant pas signé : Informations complémentaires, puis Exécuter quand même. L'empreinte SHA-256 est fournie avec chaque version.
 
-Le programme lui-même est un script Python (eventail.py pour le moteur, eventail_gui.py pour la fenêtre). Il tourne aussi sous Linux et macOS avec Python 3.9 ou plus récent et la bibliothèque reportlab ; la fenêtre demande en plus Tkinter, fourni avec Python sur la plupart des systèmes. En ligne de commande :
+Le programme lui-même est un script Python (eventail.py pour le moteur, eventail_gui.py pour la fenêtre ; eventail_geo.py, geoloc.py et eventail_geo_gui.py pour la version géographique, avec le dossier data). Il tourne aussi sous Linux et macOS avec Python 3.9 ou plus récent et la bibliothèque reportlab ; la fenêtre demande en plus Tkinter, fourni avec Python sur la plupart des systèmes. En ligne de commande :
 
     python eventail.py base.ged --liste "dupont"
     python eventail.py base.ged --sosa1 @I8770@ -g 20 --mariages --implexes -o arbre.pdf
