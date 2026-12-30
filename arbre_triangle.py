@@ -36,7 +36,7 @@ from reportlab.lib.utils import simpleSplit
 
 import eventail
 
-VERSION = "0.3"
+VERSION = "0.4"
 MM = eventail.MM
 
 
@@ -229,7 +229,7 @@ class RenduTriangle:
                 fs_r = max(4.0, min(6.0, (y1 - y0) * 0.14))
                 c.setFont(self.police, fs_r)
                 c.setFillColor(Color(0.2, 0.2, 0.5))
-                c.drawRightString(xb - 1.5, ya + 1.5, f"→ n° {suites[sosa]}")
+                c.drawRightString(xb - 1.5, ya + 1.5, suites[sosa])
                 bas = fs_r + 2.0
             if ind is None or o.vierge:
                 continue
@@ -301,6 +301,15 @@ def construire_livret(index_sosa_global, sosa_min, depart, n_gen, niveaux, tous)
         if ind is not None and ind.id in vus and sosa != depart:
             redondants[sosa] = vus[ind.id]
             continue
+        if ind is not None and sosa != depart:
+            cellules = [sosa * 2 ** g + i for g in range(1, n_gen) for i in range(2 ** g)]
+            connues = [c for c in cellules if c in index_sosa_global]
+            if connues and all(sosa_min.get(index_sosa_global[c].id, c) < c for c in connues):
+                # tout le triangle est déjà décrit ailleurs : renvoi vers la référence du père (ou de la mère)
+                pere, mere = 2 * sosa, 2 * sosa + 1
+                ref = sosa_min[index_sosa_global[pere].id] if pere in index_sosa_global else sosa_min[index_sosa_global[mere].id]
+                redondants[sosa] = ref
+                continue
         if ind is not None:
             vus[ind.id] = sosa
         triangles.append((sosa, gen))
@@ -400,9 +409,23 @@ def main(argv=None, individus=None):
     for i, (sosa, gen) in enumerate(triangles_def, 1):
         triangles.append(Triangle(i, sosa, gen, n_gen, h))
         numero[sosa] = i
+    gen_dep = int(math.floor(math.log2(args.depart)))
+    roots = {t.sosa for t in triangles}
+
+    def triangle_de(sosa):
+        """Numéro du triangle imprimé qui contient la position Sosa donnée (en dehors de sa pointe)."""
+        g = int(math.floor(math.log2(sosa)))
+        k = (g - gen_dep) % (n_gen - 1)
+        if k == 0:
+            k = n_gen - 1          # dernière bande du triangle précédent
+        r = sosa >> k
+        return numero.get(r)
+
+    renvois = {s_: f"→ n° {n}" for s_, n in numero.items()}
     for sosa, ref in redondants.items():
-        if ref in numero:
-            numero[sosa] = numero[ref]           # renvoi vers le triangle déjà imprimé
+        n = numero.get(ref) or triangle_de(ref)
+        if n:
+            renvois[sosa] = f"→ n° {n} (Sosa {ref})"
 
     def contenu_triangle(tri):
         d = {}
@@ -440,7 +463,7 @@ def main(argv=None, individus=None):
         "la mère à droite. Les numéros sont ceux de Sosa-Stradonitz du de cujus (1 = de cujus, 2 = père, 3 = mère, n = enfant de 2n et 2n+1). "
         "Dans la dernière bande, « → n° k » renvoie au triangle qui prolonge cet ancêtre. La date de mariage (x) est dans la case de l'homme."
         + (" Les cases orangées sont des implexes : l'ancêtre apparaît à plusieurs endroits (×n) ; le Sosa entre parenthèses est sa position de référence, la plus petite, dont le triangle porte son ascendance complète." if args.implexes else "")
-        + (f" {len(redondants)} triangle(s) redondant(s) (départ déjà traité sous un autre Sosa) ne sont pas imprimés : les renvois pointent vers le triangle existant." if redondants else ""),
+        + (f" {len(redondants)} triangle(s) redondant(s), dont le contenu est déjà décrit sous d'autres numéros Sosa, ne sont pas imprimés : le renvoi de leur case de départ indique le triangle et le Sosa de référence." if redondants else ""),
         "",
         "Index des triangles",
     ]
@@ -526,7 +549,7 @@ def main(argv=None, individus=None):
         p_clip = c.beginPath()
         p_clip.moveTo(0, 0); p_clip.lineTo(-h, h); p_clip.lineTo(h, h); p_clip.close()
         c.clipPath(p_clip, stroke=0, fill=0)
-        rendu.dessiner(tA, contenu_triangle(tA), numero, couleurs, titre)
+        rendu.dessiner(tA, contenu_triangle(tA), renvois, couleurs, titre)
         c.restoreState()
         c.restoreState()
         if tB is not None:
@@ -538,7 +561,7 @@ def main(argv=None, individus=None):
             p_clip = c.beginPath()
             p_clip.moveTo(0, 0); p_clip.lineTo(-h, h); p_clip.lineTo(h, h); p_clip.close()
             c.clipPath(p_clip, stroke=0, fill=0)
-            rendu.dessiner(tB, contenu_triangle(tB), numero, couleurs, titre)
+            rendu.dessiner(tB, contenu_triangle(tB), renvois, couleurs, titre)
             c.restoreState()
             c.restoreState()
         # pied de page
