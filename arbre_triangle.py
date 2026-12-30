@@ -36,7 +36,7 @@ from reportlab.lib.utils import simpleSplit
 
 import eventail
 
-VERSION = "0.7"
+VERSION = "0.8"
 MM = eventail.MM
 
 
@@ -864,18 +864,6 @@ def main(argv=None, individus=None):
     for p in range(nb_pages):
         tA = triangles[2 * p]
         tB = triangles[2 * p + 1] if 2 * p + 1 < len(triangles) else None
-        # repères de découpe : bord du carré et diagonale
-        c.saveState()
-        c.setStrokeColor(Color(0.2, 0.2, 0.2))
-        c.setLineWidth(1.1)
-        c.setDash(6, 3)
-        c.rect(x_carre, y_carre, cote, cote, stroke=1, fill=0)
-        c.line(x_carre, y_carre, x_carre + cote, y_carre + cote)
-        c.setDash()
-        c.restoreState()
-        _ciseaux(c, x_carre + 8, y_carre + 8 + 4, 45, taille=8)
-        c.setFont(police, 6); c.setFillColor(Color(0.3, 0.3, 0.3))
-        c.drawString(x_carre + 2, y_carre - 8, "découper sur les traits gras pointillés (bord du carré et diagonale)")
         # triangle A : angle droit en bas à droite, repère local tourné de +45° (haut local vers le haut-gauche)
         c.saveState()
         c.translate(x_carre + cote, y_carre)
@@ -899,6 +887,19 @@ def main(argv=None, individus=None):
             rendu.dessiner(tB, contenu_triangle(tB), renvois, couleurs, titre)
             c.restoreState()
             c.restoreState()
+        # repères de découpe, tracés par-dessus les triangles : filet blanc puis tireté épais
+        c.saveState()
+        c.setStrokeColor(Color(1, 1, 1)); c.setLineWidth(2.6)
+        c.rect(x_carre, y_carre, cote, cote, stroke=1, fill=0)
+        c.line(x_carre, y_carre, x_carre + cote, y_carre + cote)
+        c.setStrokeColor(Color(0.1, 0.1, 0.1)); c.setLineWidth(1.6); c.setDash(7, 4)
+        c.rect(x_carre, y_carre, cote, cote, stroke=1, fill=0)
+        c.line(x_carre, y_carre, x_carre + cote, y_carre + cote)
+        c.setDash()
+        c.restoreState()
+        _ciseaux(c, x_carre + 10, y_carre + 10 + 4, 45, taille=8)
+        c.setFont(police, 6); c.setFillColor(Color(0.3, 0.3, 0.3))
+        c.drawString(x_carre + 2, y_carre - 8, "découper sur les traits gras pointillés (bord du carré et diagonale)")
         # pied de page
         c.setFont(police, 7)
         c.setFillColor(Color(0.4, 0.4, 0.4))
