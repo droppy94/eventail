@@ -104,7 +104,9 @@ class Application(tk.Tk):
         self.var_mariages = tk.BooleanVar(value=True)
         ttk.Checkbutton(l2b, text="Dates de mariage (x) dans la case du père", variable=self.var_mariages).pack(side="left")
         self.var_implexes = tk.BooleanVar(value=True)
-        ttk.Checkbutton(l2b, text="Repérer les implexes (cases orangées, ×n)", variable=self.var_implexes).pack(side="left", padx=16)
+        ttk.Checkbutton(l2b, text="Repérer les implexes (cases orangées, ×n, Sosa de référence)", variable=self.var_implexes).pack(side="left", padx=16)
+        self.var_lieux = tk.BooleanVar(value=False)
+        ttk.Checkbutton(l2b, text="Communes de naissance et de décès", variable=self.var_lieux).pack(side="left")
         l3 = ttk.Frame(bloc3)
         l3.pack(fill="x", padx=6, pady=4)
         ttk.Label(l3, text="Fichier PDF :").pack(side="left")
@@ -221,6 +223,8 @@ class Application(tk.Tk):
             argv.append("--mariages")
         if self.var_implexes.get():
             argv.append("--implexes")
+        if self.var_lieux.get():
+            argv.append("--lieux")
         self.bouton_go.config(state="disabled")
         self._journal_effacer()
         self._journal(f"Génération : {' '.join(argv)}\n")

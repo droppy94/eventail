@@ -41,7 +41,8 @@ class ApplicationTriangle(eventail_gui.Application):
         ttk.Entry(l1, textvariable=self.var_depart, width=8).pack(side="left", padx=6)
         ttk.Label(l1, text="   Niveaux de triangles :").pack(side="left")
         self.var_niveaux = tk.IntVar(value=2)
-        ttk.Spinbox(l1, from_=1, to=3, textvariable=self.var_niveaux, width=4).pack(side="left", padx=6)
+        ttk.Spinbox(l1, from_=0, to=6, textvariable=self.var_niveaux, width=4).pack(side="left", padx=6)
+        ttk.Label(l1, text="(0 = tout le GEDCOM)").pack(side="left")
         ttk.Label(l1, text="   Format :").pack(side="left")
         self.var_format = tk.StringVar(value="A4")
         ttk.Combobox(l1, textvariable=self.var_format, values=["A4", "A3"], width=4, state="readonly").pack(side="left", padx=6)
@@ -53,6 +54,8 @@ class ApplicationTriangle(eventail_gui.Application):
         ttk.Checkbutton(l2, text="Dates de mariage", variable=self.var_mariages).pack(side="left", padx=14)
         self.var_implexes = tk.BooleanVar(value=True)
         ttk.Checkbutton(l2, text="Implexes", variable=self.var_implexes).pack(side="left")
+        self.var_lieux = tk.BooleanVar(value=False)
+        ttk.Checkbutton(l2, text="Communes (4 générations par triangle conseillées)", variable=self.var_lieux).pack(side="left", padx=14)
         l3 = ttk.Frame(bloc)
         l3.pack(fill="x", padx=6, pady=4)
         self.var_vierge = tk.BooleanVar(value=False)
@@ -110,6 +113,8 @@ class ApplicationTriangle(eventail_gui.Application):
             argv.append("--sans-mariages")
         if not self.var_implexes.get():
             argv.append("--sans-implexes")
+        if self.var_lieux.get():
+            argv.append("--lieux")
         self.bouton_go.config(state="disabled")
         self._journal_effacer()
         self._journal(f"Génération : {' '.join(argv)}\n")

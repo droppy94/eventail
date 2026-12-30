@@ -36,7 +36,7 @@ from reportlab.lib.utils import simpleSplit
 
 import eventail
 
-VERSION = "0.2"
+VERSION = "0.3"
 MM = eventail.MM
 
 
@@ -175,7 +175,7 @@ class RenduTriangle:
         h = tri.h
         # fond des cases
         for g, i, sosa, x0, x1, y0, y1 in tri.cellules():
-            ind, mariage, implexe = contenu.get(sosa, (None, None, 0))
+            ind, mariage, implexe, _ref = contenu.get(sosa, (None, None, 0, None))
             if o.couleur:
                 coul = ORANGE_IMPLEXE if (o.implexes and implexe > 1) else couleurs[tri.gen0 + g]
             else:
@@ -211,7 +211,7 @@ class RenduTriangle:
         for g, i, sosa, x0, x1, y0, y1 in tri.cellules():
             boites = tri.boites_texte(g, x0, x1, y0, y1)
             xa, xb, ya, yb = boites[0]
-            ind, mariage, implexe = contenu.get(sosa, (None, None, 0))
+            ind, mariage, implexe, implexe_ref = contenu.get(sosa, (None, None, 0, None))
             haut = 0.0
             bas = 0.0
             # numéro Sosa en haut de la case (à gauche, ou à droite si le bord gauche est coupé)
@@ -234,7 +234,8 @@ class RenduTriangle:
             if ind is None or o.vierge:
                 continue
             boites_txt = [(bx0, bx1, by0 + (bas if by0 <= ya + 1e-6 else 0.0), by1 - haut) for (bx0, bx1, by0, by1) in boites]
-            cands = eventail.Rendu.candidats(ind, mariage if o.mariages else None, implexe if o.implexes else 0)
+            cands = eventail.Rendu.candidats(ind, mariage if o.mariages else None, implexe if o.implexes else 0,
+                                             implexe_ref if o.implexes else None, o.lieux)
             self.texte_boite(cands, boites_txt, fs_max=o.police_max)
         # étiquette du triangle le long du côté gauche, à l'extérieur du texte des cases : on
         # l'écrit dans la pointe, sous la case de départ, et le numéro d'ordre près de l'angle droit
@@ -280,23 +281,37 @@ class RenduTriangle:
 # Construction du livret
 # ----------------------------------------------------------------------------------------
 
-def construire_livret(racine_ind, index_sosa_global, depart, n_gen, niveaux, tous, max_sosa_connu):
-    """Liste de triangles (numéro, sosa de départ, génération de départ) dans l'ordre du livret.
-    index_sosa_global : sosa -> Individu pour toute l'ascendance du de cujus."""
+def construire_livret(index_sosa_global, sosa_min, depart, n_gen, niveaux, tous):
+    """Liste de triangles (sosa de départ, génération de départ, sosa de référence si redondant)
+    dans l'ordre du livret. niveaux = 0 : tant qu'il reste des ancêtres connus.
+    Un triangle dont le départ est un implexe déjà traité à un Sosa plus petit (dans ce livret)
+    n'est pas imprimé : il est remplacé par un renvoi."""
     triangles = []
     gen_depart = int(math.floor(math.log2(depart)))
     file = [(depart, gen_depart, 0)]
+    vus = {}
+    redondants = {}
     while file:
         sosa, gen, niveau = file.pop(0)
-        if not tous and sosa not in index_sosa_global and sosa != depart:
+        ind = index_sosa_global.get(sosa)
+        if ind is None and not tous and sosa != depart:
             continue
+        if ind is not None and not tous and sosa != depart and ind.pere is None and ind.mere is None:
+            continue            # un triangle qui ne contiendrait que sa case de départ n'apporte rien
+        if ind is not None and ind.id in vus and sosa != depart:
+            redondants[sosa] = vus[ind.id]
+            continue
+        if ind is not None:
+            vus[ind.id] = sosa
         triangles.append((sosa, gen))
-        if niveau + 1 < niveaux:
+        if niveaux == 0 or niveau + 1 < niveaux:
             base = sosa * 2 ** (n_gen - 1)
-            for i in range(2 ** (n_gen - 1)):
-                file.append((base + i, gen + n_gen - 1, niveau + 1))
+            suite = [(base + i, gen + n_gen - 1, niveau + 1) for i in range(2 ** (n_gen - 1))]
+            if niveaux == 0 and not tous and not any(s in index_sosa_global for s, _, _ in suite):
+                continue
+            file.extend(suite)
     triangles.sort(key=lambda t: t[0])
-    return triangles
+    return triangles, redondants
 
 
 def main(argv=None, individus=None):
@@ -306,7 +321,8 @@ def main(argv=None, individus=None):
     ap.add_argument("-o", "--sortie", help="fichier PDF de sortie")
     ap.add_argument("--par-triangle", type=int, default=5, choices=[3, 4, 5, 6], help="générations par triangle (défaut 5)")
     ap.add_argument("--depart", type=int, default=1, help="numéro Sosa de départ du livret (défaut 1)")
-    ap.add_argument("--niveaux", type=int, default=2, help="niveaux de triangles : 1 = un seul triangle, 2 = triangle de départ + ses suites (défaut), 3 = encore une couche")
+    ap.add_argument("--niveaux", type=int, default=2, help="niveaux de triangles : 1 = un seul triangle, 2 = triangle de départ + ses suites (défaut), 3 = encore une couche, 0 = tant qu'il reste des ancêtres connus")
+    ap.add_argument("--lieux", action="store_true", help="ajouter la commune de naissance et de décès dans les cases (4 générations par triangle conseillées)")
     ap.add_argument("--tous", action="store_true", help="inclure aussi les triangles dont l'ancêtre de départ est inconnu (à compléter à la main)")
     ap.add_argument("--vierge", action="store_true", help="cases vides (numéros Sosa seulement), pour remplir à la main")
     ap.add_argument("--sans-sosa", action="store_true", help="ne pas imprimer les numéros Sosa")
@@ -334,6 +350,7 @@ def main(argv=None, individus=None):
     racine_ind = None
     index_sosa = {}
     occurrences = defaultdict(int)
+    sosa_min = {}
     if not args.vierge:
         if not args.gedcom or not args.sosa1:
             sys.exit("Indiquez le fichier GEDCOM et le de cujus (--sosa1), ou utilisez --vierge.")
@@ -343,16 +360,17 @@ def main(argv=None, individus=None):
         racine_ind = eventail.choisir_racine(individus, args.sosa1)
         print(f"De cujus : {racine_ind.id} {racine_ind.prenoms} {racine_ind.nom.upper()}")
         # ascendance complète jusqu'à la profondeur utile
-        prof = int(math.floor(math.log2(args.depart))) + args.niveaux * (n_gen - 1) + 1
-        _, cases = eventail.construire_arbre(racine_ind, prof)
+        prof = int(math.floor(math.log2(args.depart))) + (args.niveaux if args.niveaux else 12) * (n_gen - 1) + 1
+        _, cases = eventail.construire_arbre(racine_ind, min(prof, 60))
         for k in cases:
             index_sosa[k.sosa] = k.ind
             occurrences[k.ind.id] += 1
+            sosa_min[k.ind.id] = min(k.sosa, sosa_min.get(k.ind.id, k.sosa))
     elif args.gedcom and args.sosa1:
         pass
 
-    triangles_def = construire_livret(racine_ind, index_sosa, args.depart, n_gen, args.niveaux,
-                                      args.tous or args.vierge, None)
+    triangles_def, redondants = construire_livret(index_sosa, sosa_min, args.depart, n_gen, args.niveaux,
+                                                  args.tous or args.vierge)
     if not triangles_def:
         sys.exit("Aucun triangle à produire (ancêtre de départ inconnu ?).")
 
@@ -382,6 +400,9 @@ def main(argv=None, individus=None):
     for i, (sosa, gen) in enumerate(triangles_def, 1):
         triangles.append(Triangle(i, sosa, gen, n_gen, h))
         numero[sosa] = i
+    for sosa, ref in redondants.items():
+        if ref in numero:
+            numero[sosa] = numero[ref]           # renvoi vers le triangle déjà imprimé
 
     def contenu_triangle(tri):
         d = {}
@@ -393,7 +414,8 @@ def main(argv=None, individus=None):
                 if enfant is not None and enfant.mariage_parents:
                     mariage = enfant.mariage_parents[0]
             implexe = occurrences[ind.id] if ind is not None else 0
-            d[sosa] = (ind, mariage, implexe)
+            ref = sosa_min.get(ind.id) if ind is not None else None
+            d[sosa] = (ind, mariage, implexe, ref if (ref is not None and ref != sosa) else None)
         return d
 
     # ---- page 1 : notice et index
@@ -417,7 +439,8 @@ def main(argv=None, individus=None):
         "Dans chaque triangle, la personne de départ est à la pointe ; chaque bande vers l'hypoténuse est une génération, le père à gauche, "
         "la mère à droite. Les numéros sont ceux de Sosa-Stradonitz du de cujus (1 = de cujus, 2 = père, 3 = mère, n = enfant de 2n et 2n+1). "
         "Dans la dernière bande, « → n° k » renvoie au triangle qui prolonge cet ancêtre. La date de mariage (x) est dans la case de l'homme."
-        + (" Les cases orangées sont des implexes : l'ancêtre apparaît à plusieurs endroits (×n)." if args.implexes and args.couleur else ""),
+        + (" Les cases orangées sont des implexes : l'ancêtre apparaît à plusieurs endroits (×n) ; le Sosa entre parenthèses est sa position de référence, la plus petite, dont le triangle porte son ascendance complète." if args.implexes else "")
+        + (f" {len(redondants)} triangle(s) redondant(s) (départ déjà traité sous un autre Sosa) ne sont pas imprimés : les renvois pointent vers le triangle existant." if redondants else ""),
         "",
         "Index des triangles",
     ]

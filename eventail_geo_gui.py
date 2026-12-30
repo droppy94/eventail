@@ -81,6 +81,8 @@ class ApplicationGeo(eventail_gui.Application):
             argv.append("--mariages")
         if self.var_implexes.get():
             argv.append("--implexes")
+        if self.var_lieux.get():
+            argv.append("--lieux")
         ref = self.var_reference.get().strip()
         if ref and self.var_mode.get() == "berceau":
             argv += ["--reference", ref]

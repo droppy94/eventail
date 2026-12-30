@@ -34,7 +34,7 @@ except ImportError:
     sys.exit("Le module reportlab est requis :  pip install reportlab")
 
 MM = 72.0 / 25.4          # points par millimètre
-VERSION = "0.6"
+VERSION = "0.7"
 
 # ----------------------------------------------------------------------------------------
 # 1. Décodage ANSEL (jeu de caractères des anciens GEDCOM : Heredis, PAF, etc.)
@@ -157,7 +157,7 @@ def analyser_gedcom(texte: str):
 
 
 class Individu:
-    __slots__ = ("id", "prenoms", "nom", "sexe", "naissance", "deces", "famc", "pere", "mere", "mariage_parents")
+    __slots__ = ("id", "prenoms", "nom", "sexe", "naissance", "deces", "famc", "pere", "mere", "mariage_parents", "lieu_naissance", "lieu_deces")
 
     def __init__(self, id_):
         self.id = id_
@@ -168,6 +168,8 @@ class Individu:
         self.deces = None
         self.famc = None
         self.mariage_parents = None   # date du mariage des parents (famille FAMC)
+        self.lieu_naissance = ""
+        self.lieu_deces = ""
         self.pere = None
         self.mere = None
 
@@ -270,6 +272,17 @@ def _annee(texte):
     return None
 
 
+def commune_courte(plac):
+    """« [Le Roure] - Saint-Bonnet-le-Courreau, 42, Loire, ... » -> « Saint-Bonnet-le-Courreau »."""
+    if not plac:
+        return ""
+    p = plac.split(",")[0].strip()
+    p = re.sub(r"^\[[^\]]*\]\s*-?\s*", "", p).strip()
+    if " - " in p:
+        p = p.split(" - ")[-1].strip()
+    return p
+
+
 def charger_base(chemin):
     racines = analyser_gedcom(lire_gedcom_texte(chemin))
     individus = {}
@@ -301,6 +314,7 @@ def charger_base(chemin):
                             if t in ("BAPM", "CHR", "BURI") and d[0]:
                                 d = (("b. " if t != "BURI" else "inh. ") + d[0], d[1], True)
                             setattr(ind, tag_ev, d)
+                            setattr(ind, "lieu_" + tag_ev, commune_courte(ev.val("PLAC")))
                             break
             fc = n.premier("FAMC")
             ind.famc = fc.valeur if fc else None
@@ -518,10 +532,12 @@ class Rendu:
 
     # ---- textes candidats pour une case -------------------------------------------------
     @staticmethod
-    def candidats(ind, mariage=None, implexe=0):
+    def candidats(ind, mariage=None, implexe=0, implexe_ref=None, lieux=False):
         """Variantes de texte, de la plus complète à la plus courte.
         mariage : date (texte) du mariage de cet ancêtre avec son conjoint Sosa, affichée dans la case du père.
-        implexe : nombre d'occurrences de l'individu dans l'arbre (0 ou 1 = pas d'implexe)."""
+        implexe : nombre d'occurrences de l'individu dans l'arbre (0 ou 1 = pas d'implexe).
+        implexe_ref : plus petit numéro Sosa de cet ancêtre, s'il diffère de la case courante.
+        lieux : ajouter la commune de naissance et de décès."""
         nom = (ind.nom or "?").upper()
         prenoms = ind.prenoms or ""
         premier = prenoms.split()[0] if prenoms.split() else ""
@@ -539,6 +555,17 @@ class Rendu:
         if an_n or an_d:
             annees = f"{an_n} - {an_d}".strip(" -") if (an_n and an_d) else (an_n + " -" if an_n else "- " + an_d)
         suffixe = f" ×{implexe}" if implexe and implexe > 1 else ""
+        if suffixe and implexe_ref:
+            suffixe += f" (Sosa {implexe_ref})"
+        if lieux:
+            if nais and ind.lieu_naissance:
+                nais = f"{nais} {ind.lieu_naissance}"
+            elif ind.lieu_naissance:
+                nais = ind.lieu_naissance
+            if dec and ind.lieu_deces:
+                dec = f"{dec} {ind.lieu_deces}"
+            elif ind.lieu_deces:
+                dec = ind.lieu_deces
         complet += suffixe
         court += suffixe
         cands = []
@@ -564,10 +591,10 @@ class Rendu:
         return cands
 
     # ---- dessin d'une case ----------------------------------------------------------------
-    def case(self, k, geo, cx, cy, couleur, lw, mariage=None, implexe=0):
+    def case(self, k, geo, cx, cy, couleur, lw, mariage=None, implexe=0, implexe_ref=None, lieux=False):
         c = self.c
         e = self.echelle
-        self._mariage, self._implexe = mariage, implexe
+        self._mariage, self._implexe, self._implexe_ref, self._lieux = mariage, implexe, implexe_ref, lieux
         if k.gen == 0:
             r = geo.r_ext(0) * e
             c.setFillColor(couleur)
@@ -595,7 +622,7 @@ class Rendu:
 
     def texte_racine(self, k, r, cx, cy):
         c = self.c
-        for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe):
+        for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe, self._implexe_ref, self._lieux):
             n = len(lignes)
             largeur_dispo = 1.6 * r
             fs = min(self.fs_max, (r * 0.9) / (n * 1.25))
@@ -650,7 +677,7 @@ class Rendu:
         # de l'arc si la case est large) ou radiale (lignes empilées en travers de l'arc). On essaie
         # les deux pour chaque variante de texte et on garde la plus lisible.
         meilleur = None
-        for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe):
+        for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe, self._implexe_ref, self._lieux):
             n = len(lignes)
             for mode in ("tangentiel", "radial"):
                 if mode == "tangentiel":
@@ -779,7 +806,8 @@ def main(argv=None, individus=None, couleur_case=None, legende=None):
     ap.add_argument("--police", help="fichier .ttf à utiliser (défaut : DejaVu/Arial si trouvées)")
     ap.add_argument("--titre", help="titre imprimé sous l'arbre")
     ap.add_argument("--mariages", action="store_true", help="afficher la date de mariage du couple dans la case du père (x date)")
-    ap.add_argument("--implexes", action="store_true", help="colorer les ancêtres présents plusieurs fois dans l'arbre et indiquer ×n")
+    ap.add_argument("--implexes", action="store_true", help="colorer les ancêtres présents plusieurs fois dans l'arbre et indiquer ×n (Sosa de référence)")
+    ap.add_argument("--lieux", action="store_true", help="ajouter la commune de naissance et de décès dans les cases")
     args = ap.parse_args(argv)
     if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
         try:
@@ -892,8 +920,10 @@ def main(argv=None, individus=None, couleur_case=None, legende=None):
     # du centre vers l'extérieur, pour que les grandes cases ne recouvrent rien
     cases.sort(key=lambda k: k.gen)
     occurrences = defaultdict(int)
+    sosa_min = {}
     for k in cases:
         occurrences[k.ind.id] += 1
+        sosa_min[k.ind.id] = min(k.sosa, sosa_min.get(k.ind.id, k.sosa))
     nb_implexes = sum(1 for v in occurrences.values() if v > 1)
     couleur_implexe = Color(1.0, 0.86, 0.62)   # orangé clair
     contexte["occurrences"] = occurrences
@@ -913,7 +943,8 @@ def main(argv=None, individus=None, couleur_case=None, legende=None):
             cc = couleur_case(k, contexte)
             if cc is not None:
                 couleur = cc
-        rendu.case(k, geo, cx, cy, couleur, lw, mariage=mariage, implexe=implexe)
+        ref = sosa_min[k.ind.id] if (args.implexes and implexe > 1 and sosa_min[k.ind.id] != k.sosa) else None
+        rendu.case(k, geo, cx, cy, couleur, lw, mariage=mariage, implexe=implexe, implexe_ref=ref, lieux=args.lieux)
         if i and i % 20000 == 0:
             print(f"  ... {i} cases dessinées")
 
@@ -943,7 +974,7 @@ def main(argv=None, individus=None, couleur_case=None, legende=None):
     c.setFont(police, fs_t * 0.45)
     nb_ind = len({k.ind.id for k in cases})
     info = (f"{max_gen} générations, {len(cases)} positions Sosa occupées, {nb_ind} ancêtres distincts"
-            + (f", {nb_implexes} implexes (cases orangées, ×n = nombre de positions occupées)" if args.implexes else "") + ". "
+            + (f", {nb_implexes} implexes (cases orangées, ×n = nombre de positions occupées, Sosa de référence entre parenthèses)" if args.implexes else "") + ". "
             + ("Dates de mariage (x) dans la case du père. " if args.mariages else "")
             + f"Éventail à secteurs proportionnels : l'angle de chaque branche est proportionnel à sa taille. "
             f"Père à gauche, mère à droite. Généré le {datetime.date.today():%d/%m/%Y} par eventail.py {VERSION}.")
