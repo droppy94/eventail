@@ -11,6 +11,7 @@ import contextlib
 import io
 import os
 import queue
+import subprocess
 import sys
 import threading
 import unicodedata
@@ -34,8 +35,47 @@ class Application(tk.Tk):
         self.individus = None
         self.candidats = []
         self.file_messages = queue.Queue()
+        self.fil_travail = None
+        # Hors du dossier temporaire de PyInstaller : la boîte de dialogue Windows change le
+        # répertoire courant du processus, et un répertoire courant dans _MEIxxxx empêcherait
+        # sa suppression à la fermeture.
+        self.dossier_initial = os.path.join(os.path.expanduser("~"), "Documents")
+        if not os.path.isdir(self.dossier_initial):
+            self.dossier_initial = os.path.expanduser("~")
+        try:
+            os.chdir(self.dossier_initial)
+        except OSError:
+            pass
+        self.protocol("WM_DELETE_WINDOW", self._fermer)
         self._construire()
         self.after(150, self._vider_messages)
+
+    def _fermer(self):
+        """Fermeture ordonnée : on attend la fin d'une génération en cours, puis on quitte."""
+        fil = self.fil_travail
+        if fil is not None and fil.is_alive():
+            fil.join(timeout=30)
+        try:
+            os.chdir(self.dossier_initial)
+        except OSError:
+            pass
+        self.destroy()
+
+    @staticmethod
+    def ouvrir_pdf(chemin):
+        """Ouvre le PDF dans le lecteur par défaut, par un processus détaché qui n'hérite de rien."""
+        try:
+            if sys.platform.startswith("win"):
+                flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                subprocess.Popen(["cmd", "/c", "start", "", chemin], close_fds=True, creationflags=flags,
+                                 cwd=os.path.dirname(chemin) or None,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", chemin], close_fds=True)
+            else:
+                subprocess.Popen(["xdg-open", chemin], close_fds=True)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ interface
     def _construire(self):
@@ -126,7 +166,7 @@ class Application(tk.Tk):
 
     # ------------------------------------------------------------------ actions
     def _choisir_ged(self):
-        ch = filedialog.askopenfilename(title="Choisir un fichier GEDCOM",
+        ch = filedialog.askopenfilename(title="Choisir un fichier GEDCOM", initialdir=self.dossier_initial,
                                         filetypes=[("Fichiers GEDCOM", "*.ged"), ("Tous les fichiers", "*.*")])
         if ch:
             self.var_ged.set(ch)
@@ -151,7 +191,8 @@ class Application(tk.Tk):
             except Exception as exc:  # noqa
                 self.file_messages.put(("erreur", f"Lecture impossible : {exc}"))
 
-        threading.Thread(target=travail, daemon=True).start()
+        self.fil_travail = threading.Thread(target=travail, daemon=True)
+        self.fil_travail.start()
 
     def _rechercher(self):
         if not self.individus:
@@ -243,7 +284,8 @@ class Application(tk.Tk):
                 tampon.write("\nErreur : " + "".join(traceback.format_exception(exc)))
             self.file_messages.put(("fin", (ok, tampon.getvalue(), sortie)))
 
-        threading.Thread(target=travail, daemon=True).start()
+        self.fil_travail = threading.Thread(target=travail, daemon=True)
+        self.fil_travail.start()
 
     # ------------------------------------------------------------------ messages du fil de travail
     def _vider_messages(self):
@@ -264,10 +306,7 @@ class Application(tk.Tk):
                     self._journal(texte)
                     self.bouton_go.config(state="normal")
                     if ok and self.var_ouvrir.get() and os.path.isfile(sortie):
-                        try:
-                            os.startfile(sortie)  # Windows
-                        except Exception:
-                            pass
+                        self.ouvrir_pdf(sortie)
         except queue.Empty:
             pass
         self.after(150, self._vider_messages)

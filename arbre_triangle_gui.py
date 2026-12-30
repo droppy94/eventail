@@ -134,7 +134,8 @@ class ApplicationTriangle(eventail_gui.Application):
                 tampon.write("\nErreur : " + "".join(traceback.format_exception(exc)))
             self.file_messages.put(("fin", (ok, tampon.getvalue(), sortie)))
 
-        threading.Thread(target=travail, daemon=True).start()
+        self.fil_travail = threading.Thread(target=travail, daemon=True)
+        self.fil_travail.start()
 
 
 def main():
