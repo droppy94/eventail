@@ -36,7 +36,7 @@ from reportlab.lib.utils import simpleSplit
 
 import eventail
 
-VERSION = "0.5"
+VERSION = "0.6"
 MM = eventail.MM
 
 
@@ -369,91 +369,137 @@ def _ciseaux(c, x, y, ang_deg, taille=9.0):
     c.restoreState()
 
 
+def _poly(c, pts, fill, stroke=ENCRE, lw=0.7):
+    p = c.beginPath()
+    p.moveTo(*pts[0])
+    for q in pts[1:]:
+        p.lineTo(*q)
+    p.close()
+    c.setFillColor(fill)
+    if stroke is not None:
+        c.setStrokeColor(stroke)
+        c.setLineWidth(lw)
+    c.drawPath(p, stroke=1 if stroke is not None else 0, fill=1)
+
+
+def _ombre(c, pts, dx=2.2, dy=-2.2):
+    _poly(c, [(x + dx, y + dy) for x, y in pts], Color(0.80, 0.80, 0.84), stroke=None)
+
+
+BLEU_CLAIR = Color(0.86, 0.93, 0.99)
+BLEU_MOYEN = Color(0.72, 0.84, 0.96)
+BLEU_SOMBRE = Color(0.58, 0.72, 0.88)
+ROSE_CLAIR = Color(0.97, 0.80, 0.84)
+ROSE_SOMBRE = Color(0.90, 0.62, 0.70)
+
+
+def _persp(x, y, z, kx=0.55, ky=0.32):
+    """Perspective cavalière : (x, y) dans le plan de la feuille posée, z = hauteur."""
+    return (x + kx * y, 0.0 + ky * y + z)
+
+
 def _vignette_decouper(c, x, y, w):
-    """Carré avec diagonale pointillée et ciseaux."""
-    s_ = 0.78 * w
-    x0, y0 = x + (w - s_) / 2, y
-    c.setFillColor(BLEU_PAPIER); c.setStrokeColor(ENCRE); c.setLineWidth(0.8)
-    c.rect(x0, y0, s_, s_, stroke=1, fill=1)
+    """Feuille carrée posée à plat, en perspective, diagonale pointillée, ciseaux en train de couper."""
+    s_ = 0.5 * w
+    ox, oy = x + 0.10 * w, y + 0.08 * w
+    P = lambda u, v, z=0.0: (ox + _persp(u, v, z, 0.38, 0.58)[0], oy + _persp(u, v, z, 0.38, 0.58)[1])
+    feuille = [P(0, 0), P(s_, 0), P(s_, s_), P(0, s_)]
+    _ombre(c, feuille, 3, -3)
+    _poly(c, feuille, BLEU_CLAIR)
+    # le triangle déjà détaché se soulève légèrement
+    _poly(c, [P(0, s_, 0), P(s_, s_, 0), P(s_ * 0.98, s_ * 0.02, 4.5)], BLEU_MOYEN, lw=0.6)
     c.saveState(); c.setStrokeColor(ROUGE); c.setDash(3, 2); c.setLineWidth(0.8)
-    c.line(x0, y0, x0 + s_, y0 + s_)
-    c.setDash(); c.restoreState()
-    _ciseaux(c, x0 + 0.55 * s_, y0 + 0.55 * s_, 45)
-    c.setFillColor(GRIS_TEXTE)
-    return s_
-
-
-def _triangle_plein(c, x, y, h, fill=BLEU_PAPIER, lw=0.8):
-    """Triangle pointe en bas à (x, y), hypoténuse en haut, hauteur h."""
-    p = c.beginPath(); p.moveTo(x, y); p.lineTo(x - h, y + h); p.lineTo(x + h, y + h); p.close()
-    c.setFillColor(fill); c.setStrokeColor(ENCRE); c.setLineWidth(lw)
-    c.drawPath(p, stroke=1, fill=1)
+    c.line(*P(0, 0), *P(s_, s_)); c.setDash(); c.restoreState()
+    mx, my = P(0.45 * s_, 0.45 * s_, 1.0)
+    _ciseaux(c, mx, my, math.degrees(math.atan2(P(s_, s_)[1] - P(0, 0)[1], P(s_, s_)[0] - P(0, 0)[0])))
 
 
 def _vignette_plier(c, x, y, w):
+    """Triangle posé à plat, moitié droite en train de se rabattre."""
     h = 0.42 * w
-    cx = x + w / 2
-    _triangle_plein(c, cx, y + 0.1 * w, h)
+    ox, oy = x + 0.74 * w, y + 0.10 * w
+    P = lambda u, v, z=0.0: (ox + _persp(u, v, z, -0.5, 0.4)[0], oy + _persp(u, v, z, -0.5, 0.4)[1])
+    # triangle rectangle isocèle posé : pointe en (0,0), hypoténuse de (-h, h) à (h, h) ; on le
+    # dessine avec la pointe vers l'avant (v = 0) et l'hypoténuse au fond (v = h)
+    moitie_g = [P(0, 0), P(-h, h), P(0, h)]
+    _ombre(c, [P(0, 0), P(-h, h), P(0.3 * h, h), P(0.35 * h, 0.4 * h)], 3, -3)
+    _poly(c, moitie_g, BLEU_CLAIR)
+    # moitié droite relevée d'environ 60° : son coin (h, h) monte et se rapproche de l'axe
+    ang = math.radians(55)
+    coin = P(h * math.cos(ang), h, h * math.sin(ang))
+    _poly(c, [P(0, 0), P(0, h), coin], BLEU_MOYEN)
     c.saveState(); c.setStrokeColor(ROUGE); c.setDash(3, 2); c.setLineWidth(0.8)
-    c.line(cx, y + 0.1 * w, cx, y + 0.1 * w + h); c.setDash(); c.restoreState()
+    c.line(*P(0, 0), *P(0, h)); c.setDash(); c.restoreState()
     c.setStrokeColor(ROUGE); c.setLineWidth(0.8)
-    _fleche_courbe(c, cx, y + 0.1 * w + 0.55 * h, 0.35 * h, 60, 175)
+    cx, cy = P(0.15 * h, 0.75 * h, 0.5 * h)
+    _fleche_courbe(c, cx, cy, 0.2 * h, -20, 110)
 
 
-def _vignette_classer(c, x, y, w):
-    """Trois triangles pliés (moitiés) numérotés 1, 2, 3."""
-    h = 0.4 * w
-    pas = 0.3 * w
+def _tente(c, px, py, h, demi, numero=None, police=None, teinte=0):
+    """Triangle plié debout, vu de trois quarts : deux faces, l'une éclairée, l'autre ombrée."""
+    sommet = (px, py + h)
+    g = [(px - demi, py), sommet, (px - 0.15 * demi, py + 0.12 * h)]
+    d = [(px - 0.15 * demi, py + 0.12 * h), sommet, (px + demi * 0.9, py + 0.05 * h)]
+    _ombre(c, [(px - demi, py), (px + 0.9 * demi, py + 0.05 * h), (px + 1.3 * demi, py - 0.1 * h), (px - 0.4 * demi, py - 0.15 * h)], 0, 0)
+    _poly(c, g, BLEU_CLAIR if teinte == 0 else BLEU_MOYEN)
+    _poly(c, d, BLEU_SOMBRE)
+    if numero is not None and police:
+        c.setFillColor(ENCRE); c.setFont(police, 7)
+        c.drawCentredString(px, py + h + 3, f"n° {numero}")
+
+
+def _vignette_classer(c, x, y, w, police=None):
+    """Trois triangles pliés debout, côte à côte, numérotés."""
+    h = 0.42 * w
+    demi = 0.12 * w
     for i in range(3):
-        cx = x + 0.2 * w + i * pas
-        p = c.beginPath(); p.moveTo(cx, y + 0.08 * w); p.lineTo(cx - 0.42 * h, y + 0.08 * w + h); p.lineTo(cx + 0.42 * h, y + 0.08 * w + h); p.close()
-        c.setFillColor(BLEU_PAPIER if i % 2 == 0 else BLEU_PAPIER2); c.setStrokeColor(ENCRE); c.setLineWidth(0.8)
-        c.drawPath(p, stroke=1, fill=1)
-        c.saveState(); c.setStrokeColor(ROUGE); c.setDash(2, 2); c.setLineWidth(0.6)
-        c.line(cx, y + 0.08 * w, cx, y + 0.08 * w + h); c.setDash(); c.restoreState()
-        c.setFillColor(ENCRE)
-        c.drawCentredString(cx, y + 0.08 * w + h + 3, f"n° {i + 1}")
+        _tente(c, x + 0.2 * w + i * 0.3 * w, y + 0.08 * w, h, demi, numero=i + 1, police=police, teinte=i % 2)
 
 
 def _vignette_coller(c, x, y, w):
-    """Deux triangles pliés face à face ; la moitié droite du premier et la moitié gauche du
-    second sont hachurées : ce sont les faces à encoller."""
-    h = 0.46 * w
-    yb = y + 0.06 * w
-    for k, cx in enumerate((x + 0.32 * w, x + 0.68 * w)):
-        demi = 0.36 * h
-        for cote in (-1, 1):
-            p = c.beginPath(); p.moveTo(cx, yb); p.lineTo(cx + cote * demi, yb + h); p.lineTo(cx, yb + h); p.close()
-            encolle = (k == 0 and cote == 1) or (k == 1 and cote == -1)
-            c.setFillColor(Color(0.95, 0.78, 0.82) if encolle else BLEU_PAPIER)
-            c.setStrokeColor(ENCRE); c.setLineWidth(0.8)
-            c.drawPath(p, stroke=1, fill=1)
-            if encolle:
-                c.saveState(); c.setStrokeColor(Color(0.75, 0.3, 0.4)); c.setLineWidth(0.4)
-                for t in range(1, 7):
-                    yy = yb + h * t / 7
-                    xx = cx + cote * demi * (yy - yb) / h
-                    c.line(cx, yy, xx, yy)
-                c.restoreState()
-    c.setStrokeColor(ROUGE); c.setLineWidth(0.8)
-    _fleche(c, x + 0.44 * w, yb + 0.5 * h, x + 0.56 * w, yb + 0.5 * h)
-    c.setFillColor(GRIS_TEXTE)
+    """Deux triangles pliés face à face, ouverts en V : les faces intérieures à encoller sont
+    visibles (roses, hachurées), une flèche rapproche les deux."""
+    h = 0.5 * w
+    yb = y + 0.07 * w
+    for k, cx in enumerate((x + 0.30 * w, x + 0.70 * w)):
+        sens = 1 if k == 0 else -1          # face à encoller tournée vers le centre
+        ext = [(cx, yb), (cx - sens * 0.32 * h, yb + h), (cx - sens * 0.05 * h, yb + 0.97 * h)]
+        inte = [(cx, yb), (cx - sens * 0.05 * h, yb + 0.97 * h), (cx + sens * 0.22 * h, yb + 1.02 * h)]
+        _ombre(c, ext + inte[2:], 2, -2)
+        _poly(c, ext, BLEU_CLAIR if k == 0 else BLEU_MOYEN)
+        _poly(c, inte, ROSE_CLAIR)
+        c.saveState(); c.setStrokeColor(ROSE_SOMBRE); c.setLineWidth(0.45)
+        for t in range(1, 8):
+            f = t / 8
+            xa, ya = cx + f * (inte[1][0] - cx), yb + f * (inte[1][1] - yb)
+            xb, yb2 = cx + f * (inte[2][0] - cx), yb + f * (inte[2][1] - yb)
+            c.line(xa, ya, xb, yb2)
+        c.restoreState()
+    c.setStrokeColor(ROUGE); c.setLineWidth(0.9)
+    _fleche(c, x + 0.44 * w, yb + 0.55 * h, x + 0.56 * w, yb + 0.55 * h)
 
 
 def _vignette_livret(c, x, y, w):
-    """Éventail de triangles pliés partageant la pointe : le livret ouvert."""
-    px, py = x + 0.18 * w, y + 0.08 * w
+    """Livret ouvert en éventail, vu de trois quarts : pages avec épaisseur et ombres."""
+    px, py = x + 0.16 * w, y + 0.12 * w
     L = 0.8 * w
-    n = 7
+    n = 8
+    _ombre(c, [(px, py), (px + L * 1.02, py - 0.02 * w), (px + L * 0.9, py + 0.25 * w), (px + 0.3 * L, py + 0.6 * L)], 2, -3)
     for i in range(n):
-        a0 = math.radians(8 + i * 9.5)
-        a1 = math.radians(8 + (i + 1) * 9.5)
-        p = c.beginPath(); p.moveTo(px, py)
-        p.lineTo(px + L * math.cos(a1), py + L * math.sin(a1))
-        p.lineTo(px + L * 0.97 * math.cos((a0 + a1) / 2), py + L * 0.97 * math.sin((a0 + a1) / 2))
-        p.lineTo(px + L * math.cos(a0), py + L * math.sin(a0)); p.close()
-        c.setFillColor(BLEU_PAPIER if i % 2 == 0 else BLEU_PAPIER2); c.setStrokeColor(ENCRE); c.setLineWidth(0.7)
-        c.drawPath(p, stroke=1, fill=1)
+        a0 = math.radians(4 + i * 8.5)
+        a1 = math.radians(4 + (i + 1) * 8.5)
+        am = 0.5 * (a0 + a1)
+        # chaque page est un triangle plié vu en biais : face claire et chant ombré
+        pts = [(px, py), (px + L * math.cos(a1), py + L * math.sin(a1)),
+               (px + 0.96 * L * math.cos(am), py + 0.96 * L * math.sin(am)),
+               (px + L * math.cos(a0), py + L * math.sin(a0))]
+        _poly(c, pts, BLEU_CLAIR if i % 2 == 0 else BLEU_MOYEN, lw=0.6)
+        chant = [(px + L * math.cos(a0), py + L * math.sin(a0)), (px + 0.96 * L * math.cos(am), py + 0.96 * L * math.sin(am)),
+                 (px + 0.96 * L * math.cos(am) + 1.2, py + 0.96 * L * math.sin(am) - 1.8), (px + L * math.cos(a0) + 1.2, py + L * math.sin(a0) - 1.8)]
+        _poly(c, chant, BLEU_SOMBRE, stroke=None)
+    # dos du livret (tranche collée)
+    _poly(c, [(px, py), (px + 2.5, py - 2.5), (px + 2.5 + L * math.cos(math.radians(4)), py - 2.5 + L * math.sin(math.radians(4))),
+              (px + L * math.cos(math.radians(4)), py + L * math.sin(math.radians(4)))], BLEU_SOMBRE, lw=0.5)
 
 
 def _triangle_annote(c, police, x, y, h, n_gen):
@@ -543,7 +589,13 @@ def page_notice(c, police, titre, triangles, n_gen, args, nb_pages, redondants, 
         c.setFillColor(ROUGE); c.circle(xv + 9, yv + hv - 9, 6.5, stroke=0, fill=1)
         c.setFillColor(Color(1, 1, 1)); c.setFont(police, 8); c.drawCentredString(xv + 9, yv + hv - 11.8, str(i + 1))
         c.setFillColor(ENCRE); c.setFont(police, 10); c.drawString(xv + 19, yv + hv - 12.5, nom)
-        dessin(c, xv + 4, yv + 2, wv - 8)
+        c.saveState()
+        pc = c.beginPath(); pc.rect(xv + 1, yv - 2, wv - 2, hv - 14); c.clipPath(pc, stroke=0, fill=0)
+        if dessin is _vignette_classer:
+            dessin(c, xv + 4, yv + 2, wv - 8, police)
+        else:
+            dessin(c, xv + 4, yv + 2, wv - 8)
+        c.restoreState()
         c.setFont(police, 7.3); c.setFillColor(GRIS_TEXTE)
         yy = yv - 10
         for l in simpleSplit(texte, police, 7.3, wv - 8):
