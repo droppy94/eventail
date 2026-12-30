@@ -34,7 +34,7 @@ except ImportError:
     sys.exit("Le module reportlab est requis :  pip install reportlab")
 
 MM = 72.0 / 25.4          # points par millimètre
-VERSION = "0.7"
+VERSION = "0.8"
 
 # ----------------------------------------------------------------------------------------
 # 1. Décodage ANSEL (jeu de caractères des anciens GEDCOM : Heredis, PAF, etc.)
@@ -157,7 +157,7 @@ def analyser_gedcom(texte: str):
 
 
 class Individu:
-    __slots__ = ("id", "prenoms", "nom", "sexe", "naissance", "deces", "famc", "pere", "mere", "mariage_parents", "lieu_naissance", "lieu_deces")
+    __slots__ = ("id", "prenoms", "nom", "sexe", "naissance", "deces", "famc", "pere", "mere", "mariage_parents", "lieu_naissance", "lieu_deces", "lieu_mariage_parents")
 
     def __init__(self, id_):
         self.id = id_
@@ -170,6 +170,7 @@ class Individu:
         self.mariage_parents = None   # date du mariage des parents (famille FAMC)
         self.lieu_naissance = ""
         self.lieu_deces = ""
+        self.lieu_mariage_parents = ""
         self.pere = None
         self.mere = None
 
@@ -321,20 +322,23 @@ def charger_base(chemin):
             individus[ind.id] = ind
         elif n.tag == "FAM" and n.xref:
             mar = None
+            mar_lieu = ""
             for t in ("MARR", "MARC", "MARB"):
                 ev = n.premier(t)
-                if ev is not None and ev.val("DATE"):
-                    mar = formater_date(ev.val("DATE"))
-                    if t != "MARR" and mar:
+                if ev is not None and (ev.val("DATE") or ev.val("PLAC")):
+                    mar = formater_date(ev.val("DATE")) if ev.val("DATE") else ("", None, False)
+                    if t != "MARR" and mar and mar[0]:
                         mar = ("c. " + mar[0], mar[1], True)   # contrat ou bans
+                    mar_lieu = commune_courte(ev.val("PLAC"))
                     break
-            familles[n.xref] = (n.val("HUSB") or None, n.val("WIFE") or None, mar)
+            familles[n.xref] = (n.val("HUSB") or None, n.val("WIFE") or None, mar, mar_lieu)
     for ind in individus.values():
         if ind.famc and ind.famc in familles:
-            p, m, mar = familles[ind.famc]
+            p, m, mar, mar_lieu = familles[ind.famc]
             ind.pere = individus.get(p) if p else None
             ind.mere = individus.get(m) if m else None
             ind.mariage_parents = mar
+            ind.lieu_mariage_parents = mar_lieu
     return individus
 
 
@@ -532,12 +536,13 @@ class Rendu:
 
     # ---- textes candidats pour une case -------------------------------------------------
     @staticmethod
-    def candidats(ind, mariage=None, implexe=0, implexe_ref=None, lieux=False):
-        """Variantes de texte, de la plus complète à la plus courte.
-        mariage : date (texte) du mariage de cet ancêtre avec son conjoint Sosa, affichée dans la case du père.
-        implexe : nombre d'occurrences de l'individu dans l'arbre (0 ou 1 = pas d'implexe).
+    def candidats(ind, mariage=None, implexe=0, implexe_ref=None, lieux=False, mariage_lieu=None):
+        """Variantes de texte, de la plus complète à la plus courte : liste de (poids, lignes).
+        Une ligne est un texte, ou (texte, échelle) pour une ligne en plus petit (les lieux).
+        mariage : date du mariage de cet ancêtre avec son conjoint Sosa (case du père).
+        implexe : nombre d'occurrences de l'individu (0 ou 1 = pas d'implexe) ;
         implexe_ref : plus petit numéro Sosa de cet ancêtre, s'il diffère de la case courante.
-        lieux : ajouter la commune de naissance et de décès."""
+        lieux : ajouter la commune de naissance, de mariage et de décès, en demi-corps."""
         nom = (ind.nom or "?").upper()
         prenoms = ind.prenoms or ""
         premier = prenoms.split()[0] if prenoms.split() else ""
@@ -557,18 +562,31 @@ class Rendu:
         suffixe = f" ×{implexe}" if implexe and implexe > 1 else ""
         if suffixe and implexe_ref:
             suffixe += f" (Sosa {implexe_ref})"
-        if lieux:
-            if nais and ind.lieu_naissance:
-                nais = f"{nais} {ind.lieu_naissance}"
-            elif ind.lieu_naissance:
-                nais = ind.lieu_naissance
-            if dec and ind.lieu_deces:
-                dec = f"{dec} {ind.lieu_deces}"
-            elif ind.lieu_deces:
-                dec = ind.lieu_deces
         complet += suffixe
         court += suffixe
+        PETIT = 0.62
         cands = []
+        # variante complète avec lieux en demi-corps
+        if lieux:
+            l4 = [complet]
+            if nais or ind.lieu_naissance:
+                l4.append("° " + nais if nais else "° ?")
+                if ind.lieu_naissance:
+                    l4.append((ind.lieu_naissance, PETIT))
+            if mariage or mariage_lieu:
+                l4.append("x " + mariage if mariage else "x ?")
+                if mariage_lieu:
+                    l4.append((mariage_lieu, PETIT))
+            if dec or ind.lieu_deces:
+                l4.append("† " + dec if dec else "† ?")
+                if ind.lieu_deces:
+                    l4.append((ind.lieu_deces, PETIT))
+            if len(l4) > 1:
+                cands.append((1.08, l4))
+                # même chose sans le mariage
+                sans_mar = [l for l in l4 if not (isinstance(l, str) and l.startswith("x ")) and l != (mariage_lieu, PETIT)]
+                if len(sans_mar) < len(l4):
+                    cands.append((1.02, sans_mar))
         l3 = [complet]
         if nais:
             l3.append("° " + nais)
@@ -590,11 +608,15 @@ class Rendu:
         cands.append((0.25, [nom + suffixe]))
         return cands
 
+    @staticmethod
+    def lignes_normalisees(lignes):
+        return [(l, 1.0) if isinstance(l, str) else (l[0], l[1]) for l in lignes]
+
     # ---- dessin d'une case ----------------------------------------------------------------
-    def case(self, k, geo, cx, cy, couleur, lw, mariage=None, implexe=0, implexe_ref=None, lieux=False):
+    def case(self, k, geo, cx, cy, couleur, lw, mariage=None, implexe=0, implexe_ref=None, lieux=False, mariage_lieu=None):
         c = self.c
         e = self.echelle
-        self._mariage, self._implexe, self._implexe_ref, self._lieux = mariage, implexe, implexe_ref, lieux
+        self._mariage, self._implexe, self._implexe_ref, self._lieux, self._mariage_lieu = mariage, implexe, implexe_ref, lieux, mariage_lieu
         if k.gen == 0:
             r = geo.r_ext(0) * e
             c.setFillColor(couleur)
@@ -622,21 +644,24 @@ class Rendu:
 
     def texte_racine(self, k, r, cx, cy):
         c = self.c
-        for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe, self._implexe_ref, self._lieux):
-            n = len(lignes)
+        for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe, self._implexe_ref, self._lieux, self._mariage_lieu):
+            L = self.lignes_normalisees(lignes)
+            som = sum(e for _, e in L)
             largeur_dispo = 1.6 * r
-            fs = min(self.fs_max, (r * 0.9) / (n * 1.25))
-            for l in lignes:
-                fs = min(fs, largeur_dispo / max(self.largeur(l), 1e-6))
+            fs = min(self.fs_max, (r * 0.9) / (som * 1.25))
+            for t, e in L:
+                fs = min(fs, largeur_dispo / max(self.largeur(t) * e, 1e-6))
             if fs >= 0.6 * self.fs_max or poids <= 0.4:
                 break
         c.setFillColor(Color(0, 0, 0))
-        c.setFont(self.police, fs)
         y_centre = cy + (0.45 * r if (k.a1 - k.a0) < 2 * math.pi - 1e-9 else 0)
-        y = y_centre + (n - 1) * fs * 1.25 / 2 - fs * 0.35
-        for l in lignes:
-            c.drawCentredString(cx, y, l)
-            y -= fs * 1.25
+        H = som * fs * 1.25
+        y = y_centre + H / 2
+        for t, e in L:
+            h = e * fs * 1.25
+            c.setFont(self.police, fs * e)
+            c.drawCentredString(cx, y - h + 0.3 * fs * e, t)
+            y -= h
 
     def texte_courbe(self, texte, fs, r, am, cx, cy, retourne=False):
         """Écrit un texte lettre par lettre le long de l'arc de rayon r, centré sur l'angle am.
@@ -677,49 +702,54 @@ class Rendu:
         # de l'arc si la case est large) ou radiale (lignes empilées en travers de l'arc). On essaie
         # les deux pour chaque variante de texte et on garde la plus lisible.
         meilleur = None
-        for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe, self._implexe_ref, self._lieux):
-            n = len(lignes)
+        for poids, lignes in self.candidats(k.ind, self._mariage, self._implexe, self._implexe_ref, self._lieux, self._mariage_lieu):
+            L = self.lignes_normalisees(lignes)
+            som = sum(e for _, e in L)
             for mode in ("tangentiel", "radial"):
                 if mode == "tangentiel":
                     if arc_int < 0.8 * w:
                         continue
                     courbe = da > math.radians(18)
-                    fs = (w * marge) / (n * 1.22)
+                    fs = (w * marge) / (som * 1.22)
                     if courbe:
-                        r_min = rm - 0.5 * w * marge + 0.5 * fs * 1.22 if n > 1 else rm
+                        r_min = rm - 0.5 * w * marge + 0.5 * fs * 1.22 if som > 1 else rm
                         r_min = max(r_min, ri + 0.1 * w)
                         dispo = da * r_min * marge
                     else:
                         dispo = 2 * rm * math.tan(min(da, math.radians(160)) / 2) * marge
-                    for l in lignes:
-                        fs = min(fs, dispo / max(self.largeur(l), 1e-6))
+                    for t, e in L:
+                        fs = min(fs, dispo / max(self.largeur(t) * e, 1e-6))
                 else:
-                    fs = (da * rm * marge) / (n * 1.22)
-                    for l in lignes:
-                        fs = min(fs, (w * marge) / max(self.largeur(l), 1e-6))
+                    fs = (da * rm * marge) / (som * 1.22)
+                    for t, e in L:
+                        fs = min(fs, (w * marge) / max(self.largeur(t) * e, 1e-6))
                 fs = min(fs, self.fs_max)
                 # au-delà de 9 pt, on préfère l'information à la taille ; à lisibilité voisine,
                 # le texte le long de l'arc est préféré (lecture plus naturelle dans une case large)
                 score = min(fs, 9.0) * poids * (1.15 if mode == "tangentiel" else 1.0)
                 if meilleur is None or score > meilleur[0]:
-                    meilleur = (score, fs, lignes, mode)
-        _, fs, lignes, mode = meilleur
+                    meilleur = (score, fs, L, mode)
+        _, fs, L, mode = meilleur
         if fs <= 0:
             return
         tangentiel = mode == "tangentiel"
         courbe = tangentiel and da > math.radians(18)
-        n = len(lignes)
         c.setFillColor(Color(0, 0, 0))
-        c.setFont(self.police, fs)
+        # décalages des lignes par rapport au milieu (positif = vers la première ligne)
+        H = sum(e for _, e in L) * fs * 1.22
+        decs = []
+        cum = 0.0
+        for t, e in L:
+            h = e * fs * 1.22
+            decs.append(H / 2 - cum - h / 2)
+            cum += h
         if tangentiel:
-            # lignes empilées radialement, groupées au milieu de la couronne
             retourne = math.sin(am) < -1e-9      # moitié basse : le haut des lettres pointe vers le centre
-            inter = fs * 1.22
-            for i, l in enumerate(lignes):
-                dec = ((n - 1) / 2.0 - i) * inter
+            for (t, e), dec in zip(L, decs):
+                c.setFont(self.police, fs * e)
                 r_l = rm + (dec if not retourne else -dec)
                 if courbe:
-                    self.texte_courbe(l, fs, r_l, am, cx, cy, retourne)
+                    self.texte_courbe(t, fs * e, r_l, am, cx, cy, retourne)
                 else:
                     rot = math.degrees(am) - 90.0 + (180.0 if retourne else 0.0)
                     x = cx + r_l * math.cos(am)
@@ -727,25 +757,23 @@ class Rendu:
                     c.saveState()
                     c.translate(x, y)
                     c.rotate(rot)
-                    c.drawCentredString(0, -0.35 * fs, l)
+                    c.drawCentredString(0, -0.35 * fs * e, t)
                     c.restoreState()
         else:
-            # lignes empilées en travers de l'arc, texte calé sur le bord par lequel on lit
             rot = math.degrees(am)
             retourne = math.cos(am) < -1e-9
             if retourne:
                 rot += 180.0
-            pas = fs * 1.22 / rm          # pas angulaire entre lignes
-            x_dep = -0.5 * w * marge      # début du texte (bord intérieur, ou extérieur si retourné)
-            for i, l in enumerate(lignes):
-                dec = ((n - 1) / 2.0 - i) * pas
-                a_l = am + (dec if not retourne else -dec)
+            x_dep = -0.5 * w * marge
+            for (t, e), dec in zip(L, decs):
+                c.setFont(self.police, fs * e)
+                a_l = am + (dec / rm if not retourne else -dec / rm)
                 x = cx + rm * math.cos(a_l)
                 y = cy + rm * math.sin(a_l)
                 c.saveState()
                 c.translate(x, y)
                 c.rotate(rot)
-                c.drawString(x_dep, -0.35 * fs, l)
+                c.drawString(x_dep, -0.35 * fs * e, t)
                 c.restoreState()
 
 
@@ -929,6 +957,7 @@ def main(argv=None, individus=None, couleur_case=None, legende=None):
     contexte["occurrences"] = occurrences
     for i, k in enumerate(cases):
         mariage = None
+        mariage_lieu = None
         if args.mariages and k.sosa % 2 == 0 and k.gen > 0:
             # la case du père porte la date de son mariage avec la mère (Sosa + 1) : c'est la
             # date de mariage des parents de l'enfant (Sosa / 2)
@@ -937,6 +966,8 @@ def main(argv=None, individus=None, couleur_case=None, legende=None):
             e_ind = index_sosa.get(enfant)
             if e_ind is not None and e_ind.mariage_parents:
                 mariage = e_ind.mariage_parents[0]
+            if e_ind is not None and args.lieux:
+                mariage_lieu = e_ind.lieu_mariage_parents or None
         implexe = occurrences[k.ind.id] if args.implexes else 0
         couleur = couleur_implexe if (args.implexes and implexe > 1) else couleurs[k.gen]
         if couleur_case is not None:
@@ -944,7 +975,7 @@ def main(argv=None, individus=None, couleur_case=None, legende=None):
             if cc is not None:
                 couleur = cc
         ref = sosa_min[k.ind.id] if (args.implexes and implexe > 1 and sosa_min[k.ind.id] != k.sosa) else None
-        rendu.case(k, geo, cx, cy, couleur, lw, mariage=mariage, implexe=implexe, implexe_ref=ref, lieux=args.lieux)
+        rendu.case(k, geo, cx, cy, couleur, lw, mariage=mariage, implexe=implexe, implexe_ref=ref, lieux=args.lieux, mariage_lieu=mariage_lieu)
         if i and i % 20000 == 0:
             print(f"  ... {i} cases dessinées")
 

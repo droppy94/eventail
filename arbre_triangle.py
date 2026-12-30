@@ -36,7 +36,7 @@ from reportlab.lib.utils import simpleSplit
 
 import eventail
 
-VERSION = "0.6"
+VERSION = "0.7"
 MM = eventail.MM
 
 
@@ -128,8 +128,8 @@ class RenduTriangle:
 
     # ---- texte adaptatif dans une boîte (deux orientations possibles) ------------------------
     def texte_boite(self, lignes_cands, boites, fs_max, marge=0.9):
-        """lignes_cands : liste de (poids, [lignes]) ; boites : rectangles candidats.
-        Choisit variante, boîte et orientation, puis dessine."""
+        """lignes_cands : liste de (poids, lignes) ; une ligne est un texte ou (texte, échelle).
+        boites : rectangles candidats. Choisit variante, boîte et orientation, puis dessine."""
         c = self.c
         meilleur = None
         for (xa, xb, ya, yb) in boites:
@@ -137,33 +137,35 @@ class RenduTriangle:
             if W <= 0 or H <= 0:
                 continue
             for poids, lignes in lignes_cands:
-                n = len(lignes)
+                L = eventail.Rendu.lignes_normalisees(lignes)
+                som = sum(e for _, e in L)
                 for orient in ("h", "v"):
                     lw, lh = (W, H) if orient == "h" else (H, W)
-                    fs = (lh * marge) / (n * 1.22)
-                    for l in lignes:
-                        fs = min(fs, (lw * marge) / max(self.largeur(l), 1e-6))
+                    fs = (lh * marge) / (som * 1.22)
+                    for t, e in L:
+                        fs = min(fs, (lw * marge) / max(self.largeur(t) * e, 1e-6))
                     fs = min(fs, fs_max)
                     score = min(fs, 8.5) * poids * (1.25 if orient == "h" else 1.0)
                     if meilleur is None or score > meilleur[0]:
-                        meilleur = (score, fs, lignes, orient, (xa, xb, ya, yb))
+                        meilleur = (score, fs, L, orient, (xa, xb, ya, yb))
         if meilleur is None:
             return 0
-        _, fs, lignes, orient, (xa, xb, ya, yb) = meilleur
+        _, fs, L, orient, (xa, xb, ya, yb) = meilleur
         if fs < 1.5:
             return 0
-        n = len(lignes)
-        c.setFont(self.police, fs)
         c.setFillColor(Color(0, 0, 0))
         cx, cy = 0.5 * (xa + xb), 0.5 * (ya + yb)
-        inter = fs * 1.22
+        Htot = sum(e for _, e in L) * fs * 1.22
         c.saveState()
         c.translate(cx, cy)
         if orient == "v":
             c.rotate(90)
-        for i, l in enumerate(lignes):
-            dy = ((n - 1) / 2.0 - i) * inter
-            c.drawCentredString(0, dy - 0.35 * fs, l)
+        y = Htot / 2
+        for t, e in L:
+            h = e * fs * 1.22
+            c.setFont(self.police, fs * e)
+            c.drawCentredString(0, y - h + 0.32 * fs * e, t)
+            y -= h
         c.restoreState()
         return fs
 
@@ -175,7 +177,7 @@ class RenduTriangle:
         h = tri.h
         # fond des cases
         for g, i, sosa, x0, x1, y0, y1 in tri.cellules():
-            ind, mariage, implexe, _ref = contenu.get(sosa, (None, None, 0, None))
+            ind, mariage, implexe, _ref, _ml, redondant = contenu.get(sosa, (None, None, 0, None, None, False))
             if o.couleur:
                 coul = ORANGE_IMPLEXE if (o.implexes and implexe > 1) else couleurs[tri.gen0 + g]
             else:
@@ -187,10 +189,24 @@ class RenduTriangle:
             for pt in pts[1:]:
                 p.lineTo(*pt)
             p.close()
+            if redondant:
+                coul = Color(0.93, 0.93, 0.93)
             c.setFillColor(coul)
             c.setStrokeColor(GRIS_TRAIT)
             c.setLineWidth(0.5 if g == 0 else 0.35)
             c.drawPath(p, stroke=1, fill=1)
+            if redondant:
+                # hachures : ascendance déjà imprimée ailleurs
+                c.saveState()
+                c.clipPath(p, stroke=0, fill=0)
+                c.setStrokeColor(Color(0.72, 0.72, 0.75)); c.setLineWidth(0.3)
+                xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+                k0 = int((min(xs) - max(ys)) / 4) - 1
+                k1 = int((max(xs) - min(ys)) / 4) + 1
+                for kk in range(k0, k1 + 1):
+                    b = 4 * kk
+                    c.line(b + min(ys), min(ys), b + max(ys), max(ys))
+                c.restoreState()
         # séparations de générations plus marquées
         c.setLineWidth(0.8)
         for g in range(1, tri.n):
@@ -211,7 +227,7 @@ class RenduTriangle:
         for g, i, sosa, x0, x1, y0, y1 in tri.cellules():
             boites = tri.boites_texte(g, x0, x1, y0, y1)
             xa, xb, ya, yb = boites[0]
-            ind, mariage, implexe, implexe_ref = contenu.get(sosa, (None, None, 0, None))
+            ind, mariage, implexe, implexe_ref, mariage_lieu, redondant = contenu.get(sosa, (None, None, 0, None, None, False))
             haut = 0.0
             bas = 0.0
             # numéro Sosa en haut de la case (à gauche, ou à droite si le bord gauche est coupé)
@@ -225,7 +241,9 @@ class RenduTriangle:
                 c.drawString(x_num, y1 - fs_n - 1.2, str(sosa))
                 haut = fs_n + 1.5
             # renvoi vers le triangle suivant (dernière bande), en bas de la boîte
-            if g == tri.n - 1 and sosa in suites:
+            if redondant:
+                continue                      # case hachurée : numéro Sosa seulement
+            if sosa in suites and (g == tri.n - 1 or (implexe_ref is not None and o.implexes)):
                 fs_r = max(4.0, min(6.0, (y1 - y0) * 0.14))
                 c.setFont(self.police, fs_r)
                 c.setFillColor(Color(0.2, 0.2, 0.5))
@@ -235,7 +253,7 @@ class RenduTriangle:
                 continue
             boites_txt = [(bx0, bx1, by0 + (bas if by0 <= ya + 1e-6 else 0.0), by1 - haut) for (bx0, bx1, by0, by1) in boites]
             cands = eventail.Rendu.candidats(ind, mariage if o.mariages else None, implexe if o.implexes else 0,
-                                             implexe_ref if o.implexes else None, o.lieux)
+                                             implexe_ref if o.implexes else None, o.lieux, mariage_lieu if o.mariages else None)
             self.texte_boite(cands, boites_txt, fs_max=o.police_max)
         # étiquette du triangle le long du côté gauche, à l'extérieur du texte des cases : on
         # l'écrit dans la pointe, sous la case de départ, et le numéro d'ordre près de l'angle droit
@@ -406,8 +424,8 @@ def _vignette_decouper(c, x, y, w):
     feuille = [P(0, 0), P(s_, 0), P(s_, s_), P(0, s_)]
     _ombre(c, feuille, 3, -3)
     _poly(c, feuille, BLEU_CLAIR)
-    # le triangle déjà détaché se soulève légèrement
-    _poly(c, [P(0, s_, 0), P(s_, s_, 0), P(s_ * 0.98, s_ * 0.02, 4.5)], BLEU_MOYEN, lw=0.6)
+    # le triangle supérieur gauche, déjà détaché, se soulève par son coin libre
+    _poly(c, [P(0, 0), P(0.06 * s_, 0.94 * s_, 6.0), P(s_, s_)], BLEU_MOYEN, lw=0.6)
     c.saveState(); c.setStrokeColor(ROUGE); c.setDash(3, 2); c.setLineWidth(0.8)
     c.line(*P(0, 0), *P(s_, s_)); c.setDash(); c.restoreState()
     mx, my = P(0.45 * s_, 0.45 * s_, 1.0)
@@ -480,26 +498,29 @@ def _vignette_coller(c, x, y, w):
 
 
 def _vignette_livret(c, x, y, w):
-    """Livret ouvert en éventail, vu de trois quarts : pages avec épaisseur et ombres."""
-    px, py = x + 0.16 * w, y + 0.12 * w
-    L = 0.8 * w
-    n = 8
-    _ombre(c, [(px, py), (px + L * 1.02, py - 0.02 * w), (px + L * 0.9, py + 0.25 * w), (px + 0.3 * L, py + 0.6 * L)], 2, -3)
+    """Livret triangulaire fermé, vu de trois quarts : pile de triangles pliés avec une page
+    entrouverte."""
+    h = 0.5 * w
+    demi = 0.36 * h
+    px, py = x + 0.5 * w, y + 0.08 * w
+    ep = 1.6
+    n = 6
+    _ombre(c, [(px - demi - 2, py - 2), (px + demi + n * ep + 4, py - 2), (px + demi + n * ep + 4, py + 0.1 * h), (px + 0.3 * demi, py + h * 0.9)], 0, 0)
+    # tranche : pages empilées, décalées pour montrer l'épaisseur
     for i in range(n):
-        a0 = math.radians(4 + i * 8.5)
-        a1 = math.radians(4 + (i + 1) * 8.5)
-        am = 0.5 * (a0 + a1)
-        # chaque page est un triangle plié vu en biais : face claire et chant ombré
-        pts = [(px, py), (px + L * math.cos(a1), py + L * math.sin(a1)),
-               (px + 0.96 * L * math.cos(am), py + 0.96 * L * math.sin(am)),
-               (px + L * math.cos(a0), py + L * math.sin(a0))]
-        _poly(c, pts, BLEU_CLAIR if i % 2 == 0 else BLEU_MOYEN, lw=0.6)
-        chant = [(px + L * math.cos(a0), py + L * math.sin(a0)), (px + 0.96 * L * math.cos(am), py + 0.96 * L * math.sin(am)),
-                 (px + 0.96 * L * math.cos(am) + 1.2, py + 0.96 * L * math.sin(am) - 1.8), (px + L * math.cos(a0) + 1.2, py + L * math.sin(a0) - 1.8)]
-        _poly(c, chant, BLEU_SOMBRE, stroke=None)
-    # dos du livret (tranche collée)
-    _poly(c, [(px, py), (px + 2.5, py - 2.5), (px + 2.5 + L * math.cos(math.radians(4)), py - 2.5 + L * math.sin(math.radians(4))),
-              (px + L * math.cos(math.radians(4)), py + L * math.sin(math.radians(4)))], BLEU_SOMBRE, lw=0.5)
+        dx = i * ep
+        pts = [(px + dx, py - 0.6 * dx), (px - demi + dx, py + h - 0.6 * dx), (px + demi + dx, py + h - 0.6 * dx)]
+        _poly(c, pts, BLEU_MOYEN if i < n - 1 else BLEU_CLAIR, lw=0.5)
+    # page de dessus entrouverte : moitié droite soulevée
+    dx = (n - 1) * ep
+    sommet = (px + dx, py - 0.6 * dx)
+    haut_g = (px - demi + dx, py + h - 0.6 * dx)
+    haut_m = (px + dx, py + h - 0.6 * dx)
+    _poly(c, [sommet, haut_g, haut_m], BLEU_CLAIR, lw=0.6)
+    ouverte = (px + dx + 0.55 * demi, py + h - 0.6 * dx + 0.22 * h)
+    _poly(c, [sommet, haut_m, ouverte], Color(0.93, 0.96, 1.0), lw=0.6)
+    c.setStrokeColor(ROUGE); c.setLineWidth(0.8)
+    _fleche_courbe(c, px + dx + 0.3 * demi, py + h - 0.6 * dx + 0.02 * h, 0.22 * h, 100, 25)
 
 
 def _triangle_annote(c, police, x, y, h, n_gen):
@@ -562,7 +583,7 @@ def page_notice(c, police, titre, triangles, n_gen, args, nb_pages, redondants, 
     g0 = int(math.floor(math.log2(args.depart))) + 1
     intro = (f"Livret en triangles pliables : {len(triangles)} triangles de {n_gen} générations sur {nb_pages} page(s) {args.format}, "
              f"générations {g0} à {g0 + (len(set(t.gen0 for t in triangles)) ) * (n_gen - 1)} à partir du Sosa {args.depart}. "
-             "Une fois assemblé, il tient dans une poche et se déplie en accordéon.")
+             "Une fois assemblé, c'est un livret triangulaire qui tient dans une poche et se feuillette page après page.")
     for l in simpleSplit(intro, police, 9.5, pw - 2 * marge):
         c.drawString(marge, y - 10, l); y -= 12
     y -= 10
@@ -578,7 +599,7 @@ def page_notice(c, police, titre, triangles, n_gen, args, nb_pages, redondants, 
         ("Plier", "Plier chaque triangle sur la ligne pointillée qui va de la pointe au milieu du grand côté, texte vers l'extérieur.", _vignette_plier),
         ("Classer", "Ranger les triangles pliés par numéro d'ordre croissant (n° 1, 2, 3...), pointe en bas.", _vignette_classer),
         ("Coller", "Encoller la moitié droite du n° 1 et la moitié gauche du n° 2, dos à dos ; recommencer avec le n° 2 et le n° 3, et ainsi de suite.", _vignette_coller),
-        ("Feuilleter", "Le livret est prêt : il s'ouvre en éventail et chaque page déployée montre un triangle entier.", _vignette_livret),
+        ("Feuilleter", "Le livret est prêt : fermé, il garde la forme d'un triangle ; chaque page tournée montre un triangle entier.", _vignette_livret),
     ]
     for i, (nom, texte, dessin) in enumerate(etapes):
         xv = marge + i * (wv + 6)
@@ -614,7 +635,8 @@ def page_notice(c, police, titre, triangles, n_gen, args, nb_pages, redondants, 
         "Les numéros sont ceux de Sosa-Stradonitz : 1 le de cujus, 2 son père, 3 sa mère ; le père de n porte 2n, sa mère 2n+1.",
         "Chaque case donne le nom, la naissance (°) et le décès (†) ; la date de mariage (x) est inscrite dans la case de l'homme. "
         "Une case orangée est un implexe, c'est-à-dire un ancêtre présent à plusieurs endroits de l'arbre : ×n indique combien de fois, "
-        "et le Sosa entre parenthèses la position de référence, celle dont le triangle porte son ascendance complète.",
+        "et le Sosa entre parenthèses la position de référence, celle dont le triangle porte son ascendance complète ; « → n° k p. m » dit où la trouver. "
+        "Les cases grises hachurées sont les parents d'un tel implexe : leur ascendance est déjà imprimée à la position de référence, inutile de la répéter.",
         "Dans la dernière bande, « → n° k » renvoie au triangle k, qui repart de cet ancêtre : on passe ainsi d'un triangle au suivant "
         "comme on tournerait les pages. Les cases vides sont des ancêtres encore inconnus, à compléter au crayon."
         + (f" {len(redondants)} triangle(s) dont tout le contenu figurait déjà ailleurs ne sont pas imprimés : leur renvoi indique où le trouver." if redondants else ""),
@@ -639,23 +661,35 @@ def page_notice(c, police, titre, triangles, n_gen, args, nb_pages, redondants, 
     c.showPage()
 
 
+def _mise_en_page_index(n_triangles, pw, ph, marge):
+    y0 = ph - marge - 46
+    ncol = 1 if n_triangles <= 50 else (2 if n_triangles <= 130 else 3)
+    lignes_par_col = max(1, int((y0 - marge - 12) / 10.5) + 1)
+    return y0, ncol, lignes_par_col
+
+
+def _nb_pages_index(n_triangles, pw, ph, marge):
+    _, ncol, lpc = _mise_en_page_index(n_triangles, pw, ph, marge)
+    return max(1, math.ceil(n_triangles / (ncol * lpc)))
+
+
 def page_index(c, police, titre, triangles, index_sosa, args, pw, ph, marge):
     c.setFont(police, 14); c.setFillColor(ENCRE)
     c.drawString(marge, ph - marge - 14, "Index des triangles")
     c.setFont(police, 8.5); c.setFillColor(GRIS_TEXTE)
-    c.drawString(marge, ph - marge - 28, "Numéro d'ordre, Sosa de départ, personne de départ et page du livret. Les triangles vont par deux sur chaque page.")
+    c.drawString(marge, ph - marge - 28, "Numéro d'ordre du triangle, Sosa et personne de départ, page du PDF où le trouver (deux triangles par page).")
     c.setFillColor(ENCRE)
-    y0 = ph - marge - 46
+    y0, ncol, _ = _mise_en_page_index(len(triangles), pw, ph, marge)
+    pages_avant = 1 + _nb_pages_index(len(triangles), pw, ph, marge)
     y = y0
     col = 0
-    ncol = 1 if len(triangles) <= 50 else (2 if len(triangles) <= 130 else 3)
     lcol = (pw - 2 * marge) / ncol
     for tri in triangles:
         ind = index_sosa.get(tri.sosa)
         nom = f"{ind.prenoms} {ind.nom.upper()}" if ind else ("(à compléter)" if not args.vierge else "")
         if ind is not None and ind.naissance and ind.naissance[1]:
             nom += f" ({ind.naissance[1]})"
-        page = (tri.numero + 1) // 2
+        page = pages_avant + (tri.numero + 1) // 2
         prefixe = f"n° {tri.numero:>3}   Sosa {tri.sosa:<7} p. {page:<4} "
         while pdfmetrics.stringWidth(prefixe + nom, police, 8.5) > lcol - 8 and len(nom) > 6:
             nom = nom[:-2].rstrip() + "…"
@@ -771,25 +805,55 @@ def main(argv=None, individus=None):
         r = sosa >> k
         return numero.get(r)
 
-    renvois = {s_: f"→ n° {n}" for s_, n in numero.items()}
-    for sosa, ref in redondants.items():
-        n = numero.get(ref) or triangle_de(ref)
-        if n:
-            renvois[sosa] = f"→ n° {n} (Sosa {ref})"
-
     def contenu_triangle(tri):
+        """sosa -> (Individu|None, mariage, implexe, ref, mariage_lieu, redondant).
+        redondant : un descendant de la case, dans ce triangle, est un implexe hors de sa position
+        de référence ; l'ascendance de cette case est donc déjà imprimée ailleurs."""
         d = {}
         for g, i, sosa, *_ in tri.cellules():
             ind = index_sosa.get(sosa)
             mariage = None
+            mariage_lieu = None
             if ind is not None and sosa % 2 == 0 and sosa > 1:
                 enfant = index_sosa.get(sosa // 2)
                 if enfant is not None and enfant.mariage_parents:
-                    mariage = enfant.mariage_parents[0]
+                    mariage = enfant.mariage_parents[0] or None
+                if enfant is not None and args.lieux and enfant.lieu_mariage_parents:
+                    mariage_lieu = enfant.lieu_mariage_parents
             implexe = occurrences[ind.id] if ind is not None else 0
             ref = sosa_min.get(ind.id) if ind is not None else None
-            d[sosa] = (ind, mariage, implexe, ref if (ref is not None and ref != sosa) else None)
+            ref = ref if (ref is not None and ref != sosa) else None
+            redondant = False
+            if args.implexes:
+                p = sosa // 2
+                while p >= tri.sosa and p > 0:
+                    pi = index_sosa.get(p)
+                    if pi is not None and sosa_min.get(pi.id, p) < p and p != tri.sosa:
+                        redondant = True
+                        break
+                    p //= 2
+            d[sosa] = (ind, mariage, implexe, ref, mariage_lieu, redondant)
         return d
+
+    # pages : notice (1) + index (calculé comme dans page_index) puis les planches
+    pages_index = _nb_pages_index(len(triangles), pw, ph, marge)
+    pages_avant = 1 + pages_index
+
+    def page_pdf(num_triangle):
+        return pages_avant + (num_triangle + 1) // 2
+
+    renvois = {s_: f"→ n° {n} p. {page_pdf(n)}" for s_, n in numero.items()}
+    for sosa, ref in redondants.items():
+        n = numero.get(ref) or triangle_de(ref)
+        if n:
+            renvois[sosa] = f"→ n° {n} p. {page_pdf(n)} (Sosa {ref})"
+    # toute position d'implexe hors référence renvoie vers le triangle qui porte sa référence
+    for sosa, ind in index_sosa.items():
+        ref = sosa_min.get(ind.id)
+        if ref is not None and ref < sosa and sosa not in renvois:
+            n = numero.get(ref) or triangle_de(ref)
+            if n:
+                renvois[sosa] = f"→ n° {n} p. {page_pdf(n)} (Sosa {ref})"
 
     # ---- pages de notice (guide illustré) puis index
     nb_pages = (len(triangles) + 1) // 2
@@ -802,12 +866,16 @@ def main(argv=None, individus=None):
         tB = triangles[2 * p + 1] if 2 * p + 1 < len(triangles) else None
         # repères de découpe : bord du carré et diagonale
         c.saveState()
-        c.setStrokeColor(Color(0.45, 0.45, 0.45))
-        c.setLineWidth(0.4)
-        c.setDash(3, 3)
+        c.setStrokeColor(Color(0.2, 0.2, 0.2))
+        c.setLineWidth(1.1)
+        c.setDash(6, 3)
         c.rect(x_carre, y_carre, cote, cote, stroke=1, fill=0)
         c.line(x_carre, y_carre, x_carre + cote, y_carre + cote)
+        c.setDash()
         c.restoreState()
+        _ciseaux(c, x_carre + 8, y_carre + 8 + 4, 45, taille=8)
+        c.setFont(police, 6); c.setFillColor(Color(0.3, 0.3, 0.3))
+        c.drawString(x_carre + 2, y_carre - 8, "découper sur les traits gras pointillés (bord du carré et diagonale)")
         # triangle A : angle droit en bas à droite, repère local tourné de +45° (haut local vers le haut-gauche)
         c.saveState()
         c.translate(x_carre + cote, y_carre)
@@ -834,8 +902,8 @@ def main(argv=None, individus=None):
         # pied de page
         c.setFont(police, 7)
         c.setFillColor(Color(0.4, 0.4, 0.4))
-        libelle = f"{titre}   page {p + 1}/{nb_pages}   triangles n° {tA.numero}" + (f" et {tB.numero}" if tB else "")
-        c.drawString(marge, y_carre - 9, libelle)
+        libelle = f"{titre}   planche {p + 1}/{nb_pages} (page {pages_avant + p + 1} du PDF)   triangles n° {tA.numero}" + (f" et {tB.numero}" if tB else "")
+        c.drawRightString(x_carre + cote, y_carre - 8, libelle)
         c.showPage()
     c.save()
     nb_cases = sum(1 for t in triangles for s in (cell[2] for cell in t.cellules()) if s in index_sosa)
